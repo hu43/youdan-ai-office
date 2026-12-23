@@ -1,0 +1,30 @@
+# Local dependencies and secrets
+node_modules/
+.env
+.env.*
+!.env.example
+
+# Runtime business data
+data/state.json
+data/state.json.tmp
+data/client-accounts.json
+data/client-session.secret
+data/admin-account.json
+data/admin-session.secret
+data/projects/*
+!data/projects/.gitkeep
+
+# Temporary work files, logs, screenshots, binaries, and provider credentials
+work/*
+!work/start-admin.ps1
+!work/start-public.ps1
+!work/state.seed-backup.json
+
+# Generic local artifacts
+*.log
+*.err
+*.pid
+*.tmp
+.DS_Store
+Thumbs.db
+

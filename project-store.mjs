@@ -1,0 +1,305 @@
+import { randomBytes, randomUUID } from "node:crypto";
+import { mkdir, readFile, readdir, rename, stat, writeFile } from "node:fs/promises";
+import { extname, join, resolve, sep } from "node:path";
+
+const projectIdPattern = /^[A-Za-z0-9_-]{1,80}$/;
+const fileIdPattern = /^[a-f0-9]{32}$/;
+
+const textExtensions = new Set([
+  ".txt",
+  ".md",
+  ".markdown",
+  ".csv",
+  ".tsv",
+  ".json",
+  ".xml",
+  ".yaml",
+  ".yml",
+  ".log",
+  ".rtf",
+  ".html",
+  ".htm"
+]);
+const documentExtensions = new Set([
+  ".pdf",
+  ".doc",
+  ".docx",
+  ".docm",
+  ".dot",
+  ".dotx",
+  ".xls",
+  ".xlsx",
+  ".xlsm",
+  ".xlt",
+  ".xltx",
+  ".ppt",
+  ".pptx",
+  ".pptm",
+  ".pps",
+  ".ppsx",
+  ".pot",
+  ".potx",
+  ".vsd",
+  ".vsdx",
+  ".mpp",
+  ".pub",
+  ".one",
+  ".odt",
+  ".ods",
+  ".odp",
+  ".pages",
+  ".numbers",
+  ".key",
+  ".wps",
+  ".et",
+  ".dps",
+  ".xmind",
+  ".eml",
+  ".msg"
+]);
+const mediaExtensions = new Set([
+  ".png",
+  ".jpg",
+  ".jpeg",
+  ".webp",
+  ".gif",
+  ".bmp",
+  ".tif",
+  ".tiff",
+  ".heic",
+  ".heif"
+]);
+const archiveExtensions = new Set([".zip", ".rar", ".7z"]);
+const allowedExtensions = new Set([
+  ...textExtensions,
+  ...documentExtensions,
+  ...mediaExtensions,
+  ...archiveExtensions
+]);
+const maxProjectFileBytes = 20 * 1024 * 1024;
+
+function createError(message, statusCode = 400) {
+  const error = new Error(message);
+  error.statusCode = statusCode;
+  return error;
+}
+
+export function assertProjectId(projectId) {
+  const value = String(projectId || "");
+  if (!projectIdPattern.test(value)) {
+    throw createError("无效的项目编号", 400);
+  }
+  return value;
+}
+
+export function createProjectToken() {
+  return randomBytes(32).toString("base64url");
+}
+
+export function projectRoot(projectsDir, projectId) {
+  const safeId = assertProjectId(projectId);
+  const root = resolve(projectsDir, safeId);
+  const base = resolve(projectsDir);
+  if (!root.startsWith(`${base}${sep}`)) {
+    throw createError("项目路径无效", 400);
+  }
+  return root;
+}
+
+function projectPath(projectsDir, projectId, fileName) {
+  const root = projectRoot(projectsDir, projectId);
+  const target = resolve(root, fileName);
+  if (!target.startsWith(`${root}${sep}`)) {
+    throw createError("项目文件路径无效", 400);
+  }
+  return target;
+}
+
+async function writeJsonAtomic(filePath, value) {
+  const tempPath = `${filePath}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
+  await writeFile(tempPath, JSON.stringify(value, null, 2), "utf8");
+  await rename(tempPath, filePath);
+}
+
+export async function createProject({
+  projectsDir,
+  order,
+  token,
+  initialState = "quoting",
+  initialMessage
+}) {
+  const projectId = assertProjectId(order.id);
+  const root = projectRoot(projectsDir, projectId);
+  await mkdir(join(root, "files"), { recursive: true });
+
+  const now = new Date().toISOString();
+  const message = {
+    id: randomUUID(),
+    role: "system",
+    author: "有单项目助理",
+    text:
+      initialMessage ||
+      "项目空间已经开通。请先说明现在最想解决的一个流程，以及你已经有的资料或示例。AI 工程师会先帮你澄清范围和功能，报价与最终验收仍由人工确认。",
+    createdAt: now
+  };
+  const project = {
+    id: projectId,
+    orderId: order.id,
+    token,
+    client: order.client,
+    company: order.company,
+    serviceId: order.serviceId,
+    serviceName: order.serviceName,
+    brief: order.brief,
+    status: initialState,
+    acceptanceStatus: "open",
+    createdAt: now,
+    updatedAt: now,
+    messages: [message],
+    files: []
+  };
+
+  await writeJsonAtomic(join(root, "project.json"), project);
+  return project;
+}
+
+export async function loadProject(projectsDir, projectId) {
+  const safeId = assertProjectId(projectId);
+  const filePath = projectPath(projectsDir, safeId, "project.json");
+  try {
+    return JSON.parse(await readFile(filePath, "utf8"));
+  } catch (error) {
+    if (error?.code === "ENOENT") return null;
+    throw error;
+  }
+}
+
+export async function saveProject(projectsDir, project) {
+  const safeId = assertProjectId(project.id);
+  project.updatedAt = new Date().toISOString();
+  await mkdir(projectRoot(projectsDir, safeId), { recursive: true });
+  await writeJsonAtomic(projectPath(projectsDir, safeId, "project.json"), project);
+  return project;
+}
+
+export async function findProjectByToken(projectsDir, state, token) {
+  const value = String(token || "");
+  if (value.length < 32 || value.length > 200) return null;
+  const order = (state.orders || []).find((item) => item.projectToken === value);
+  if (!order) return null;
+  const project = await loadProject(projectsDir, order.id);
+  if (!project) return null;
+  return { order, project };
+}
+
+export async function appendProjectMessage(projectsDir, project, message) {
+  const nextMessage = {
+    id: message.id || randomUUID(),
+    role: message.role,
+    author: String(message.author || "").slice(0, 80),
+    text: String(message.text || "").slice(0, 12_000),
+    createdAt: message.createdAt || new Date().toISOString()
+  };
+  project.messages ||= [];
+  project.messages.push(nextMessage);
+  if (project.messages.length > 500) {
+    project.messages = project.messages.slice(-500);
+  }
+  await saveProject(projectsDir, project);
+  return nextMessage;
+}
+
+function cleanFileName(value) {
+  const raw = String(value || "附件").trim();
+  if (/[\\/]/.test(raw) || raw.includes("..")) {
+    throw createError("附件名称包含不安全字符", 400);
+  }
+  return raw
+    .replace(/[<>:"|?*\u0000-\u001f]/g, "_")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 160);
+}
+
+export async function saveProjectFile(projectsDir, project, payload) {
+  const originalName = cleanFileName(payload.name);
+  const extension = extname(originalName).toLowerCase();
+  if (!allowedExtensions.has(extension)) {
+    throw createError("暂不支持这个文件类型，请上传文档、表格、图片、文本或 zip", 400);
+  }
+
+  const encoded = String(payload.data || "");
+  if (!encoded) throw createError("文件内容为空", 400);
+  const byteLength = Buffer.byteLength(encoded, "base64");
+  if (byteLength <= 0) throw createError("文件内容无效", 400);
+  if (byteLength > maxProjectFileBytes) {
+    throw createError("单个文件不能超过 20MB", 413);
+  }
+
+  const fileId = randomBytes(16).toString("hex");
+  const diskName = `${fileId}${extension}`;
+  const root = projectRoot(projectsDir, project.id);
+  await mkdir(join(root, "files"), { recursive: true });
+  const bytes = Buffer.from(encoded, "base64");
+  await writeFile(projectPath(projectsDir, project.id, `files/${diskName}`), bytes, { flag: "wx" });
+
+  const file = {
+    id: fileId,
+    name: originalName,
+    diskName,
+    type: String(payload.type || "application/octet-stream").slice(0, 120),
+    size: byteLength,
+    createdAt: new Date().toISOString()
+  };
+  project.files ||= [];
+  project.files.push(file);
+  await saveProject(projectsDir, project);
+  return file;
+}
+
+export async function readProjectFile(projectsDir, project, fileId) {
+  if (!fileIdPattern.test(String(fileId || ""))) {
+    throw createError("无效的附件编号", 400);
+  }
+  const file = (project.files || []).find((item) => item.id === fileId);
+  if (!file) throw createError("附件不存在", 404);
+  const filePath = projectPath(projectsDir, project.id, `files/${file.diskName}`);
+  const content = await readFile(filePath);
+  return { file, content };
+}
+
+export async function projectsSummary(projectsDir, state) {
+  const projects = [];
+  for (const order of state.orders || []) {
+    if (!order.workspaceOpenedAt) continue;
+    const project = await loadProject(projectsDir, order.id);
+    if (!project) continue;
+    projects.push({
+      orderId: order.id,
+      company: order.company,
+      client: order.client,
+      status: project.status,
+      acceptanceStatus: project.acceptanceStatus,
+      messageCount: project.messages?.length || 0,
+      fileCount: project.files?.length || 0,
+      updatedAt: project.updatedAt
+    });
+  }
+  return projects;
+}
+
+export async function projectDiskUsage(projectsDir, projectId) {
+  const root = projectRoot(projectsDir, projectId);
+  try {
+    const entries = await readdir(join(root, "files"), { withFileTypes: true });
+    let total = 0;
+    for (const entry of entries) {
+      if (!entry.isFile()) continue;
+      const info = await stat(join(root, "files", entry.name));
+      total += info.size;
+    }
+    return total;
+  } catch {
+    return 0;
+  }
+}
