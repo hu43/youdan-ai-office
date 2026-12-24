@@ -78,6 +78,32 @@ const allowedExtensions = new Set([
 ]);
 const maxProjectFileBytes = 20 * 1024 * 1024;
 
+function replaceLegacyBrand(value) {
+  return String(value ?? "")
+    .replaceAll("有单 AI 工程师", "所想 AI 产品经理")
+    .replaceAll("有单软件定制", "所想软件");
+}
+
+function migrateProjectBrand(project) {
+  let changed = false;
+  const migrateField = (target, key) => {
+    const next = replaceLegacyBrand(target[key]);
+    if (next !== String(target[key] ?? "")) {
+      target[key] = next;
+      changed = true;
+    }
+  };
+
+  migrateField(project, "company");
+  migrateField(project, "client");
+  migrateField(project, "serviceName");
+  for (const message of Array.isArray(project.messages) ? project.messages : []) {
+    migrateField(message, "author");
+    migrateField(message, "text");
+  }
+  return changed;
+}
+
 function createError(message, statusCode = 400) {
   const error = new Error(message);
   error.statusCode = statusCode;
@@ -136,10 +162,10 @@ export async function createProject({
   const message = {
     id: randomUUID(),
     role: "system",
-    author: "有单项目助理",
+    author: "所想项目助理",
     text:
       initialMessage ||
-      "项目空间已经开通。请先说明现在最想解决的一个流程，以及你已经有的资料或示例。AI 工程师会先帮你澄清范围和功能，报价与最终验收仍由人工确认。",
+      "项目空间已经开通。请先说明现在最想解决的一个场景，以及你已经有的资料或示例。AI 产品经理会先帮你澄清目标、范围和验收标准，再与你确认后续实现方式。",
     createdAt: now
   };
   const project = {
@@ -167,7 +193,11 @@ export async function loadProject(projectsDir, projectId) {
   const safeId = assertProjectId(projectId);
   const filePath = projectPath(projectsDir, safeId, "project.json");
   try {
-    return JSON.parse(await readFile(filePath, "utf8"));
+    const project = JSON.parse(await readFile(filePath, "utf8"));
+    if (migrateProjectBrand(project)) {
+      await writeJsonAtomic(filePath, project);
+    }
+    return project;
   } catch (error) {
     if (error?.code === "ENOENT") return null;
     throw error;

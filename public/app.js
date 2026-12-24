@@ -11,52 +11,52 @@ const orderStatuses = [
 ];
 
 const offlineState = {
-  business: { name: "有单软件定制", owner: "主理人", paymentUrl: "", storeUrl: "http://localhost:4174/?store=1" },
+  business: { name: "所想软件", owner: "主理人", paymentUrl: "", storeUrl: "http://localhost:4174/?store=1" },
   services: [
     {
       id: "content-pack",
-      name: "软件需求梳理包",
-      kicker: "先理需求",
-      description: "把一个软件想法拆成可讨论的功能、流程和优先级，先判断是否值得做。",
+      name: "产品想法梳理",
+      kicker: "从一句话开始",
+      description: "把模糊想法整理成产品目标、用户场景、功能优先级与第一版边界。",
       price: 199,
       days: 0,
       margin: 82,
-      deliverables: ["1 份需求清单", "1 张核心流程草图", "1 份功能优先级", "1 次范围确认"],
+      deliverables: ["产品目标与场景", "核心流程草图", "第一版功能清单", "可行性判断"],
       active: true
     },
     {
       id: "landing-page",
-      name: "单页工具试做",
-      kicker: "单个工具",
-      description: "围绕预约、报名、询价或登记中的一个场景，做一个轻量网页工具。",
+      name: "单场景软件",
+      kicker: "先解决一个场景",
+      description: "围绕预约、报名、询价、登记或内容管理中的一个场景，做出可真实使用的软件。",
       price: 499,
       days: 0,
       margin: 76,
-      deliverables: ["1 个响应式单页工具", "基础表单与数据提交", "基础部署协助", "1 轮集中修改"],
+      deliverables: ["可用的客户界面", "真实数据与权限边界", "基础后台", "上线与验收协助"],
       active: true
     },
     {
       id: "launch-sprint",
-      name: "业务流程定制",
-      kicker: "流程定制",
-      description: "围绕一个核心业务流程，整理需求并做一个基础业务模块或内部工具。",
+      name: "业务流程系统",
+      kicker: "把业务跑起来",
+      description: "围绕一个完整业务流程，打通客户入口、内部处理、数据记录和结果验收。",
       price: 999,
       days: 0,
       margin: 71,
-      deliverables: ["需求与流程梳理", "1 个核心业务模块", "基础后台或数据看板", "1 轮集中修改"],
+      deliverables: ["完整业务流程", "角色与权限设计", "数据看板或后台", "分阶段验收"],
       active: true
     }
   ],
   agents: [
-    { id: "chief", name: "小总", role: "经营调度", description: "拆目标、排优先级、盯风险", color: "#d66342" },
-    { id: "sales", name: "有预算", role: "商务报价", description: "询价判断、报价与跟进", color: "#0f7a6e" },
-    { id: "copy", name: "一稿过", role: "内容策划", description: "标题、文案、脚本和方案", color: "#d29a26" },
-    { id: "design", name: "门面担当", role: "落地页与视觉", description: "页面结构、视觉和转化", color: "#5a69c9" },
-    { id: "ops", name: "按点交", role: "项目交付", description: "排期、待办和交付验收", color: "#69766f" }
+    { id: "chief", name: "总控", role: "经营调度", description: "拆目标、排优先级、盯风险", color: "#d66342" },
+    { id: "sales", name: "知衡", role: "方案与预算", description: "市场比较、范围判断与报价", color: "#0f7a6e" },
+    { id: "copy", name: "一稿", role: "内容策划", description: "标题、文案、脚本和方案", color: "#d29a26" },
+    { id: "design", name: "界面", role: "落地页与视觉", description: "页面结构、视觉和转化", color: "#5a69c9" },
+    { id: "ops", name: "交付", role: "项目交付", description: "排期、待办和交付验收", color: "#69766f" }
   ],
   channels: [
     { id: "client-room", name: "客户需求协作群", type: "客户协作群" },
-    { id: "internal", name: "工作室经营群", type: "内部群" }
+    { id: "internal", name: "平台经营群", type: "内部群" }
   ],
   messages: [],
   orders: [],
@@ -65,8 +65,8 @@ const offlineState = {
   cashSeries: [1200, 800, 2400, 1600, 4200, 2800, 3000],
   settings: {
     dailyTarget: 3000,
-    defaultPaymentTerms: "50% 预付款锁定制作安排，余款按书面约定支付",
-    clientPortalNote: "提交后会人工查看并回复。范围、报价和开始安排以书面确认为准。"
+    defaultPaymentTerms: "合作方式与付款安排按确认后的项目范围约定",
+    clientPortalNote: "提交后由 AI 产品经理先梳理想法，再由平台确认后续合作方式。"
   }
 };
 
@@ -89,14 +89,21 @@ const ui = {
   projectWorkspaceUrl: "",
   projectTemporaryPassword: "",
   currentProject: null,
-  currentAccount: null
+  currentAccount: null,
+  accountModalBusy: false
 };
 
-if (!["office", "orders", "services", "finance"].includes(ui.view)) {
+if (!["office", "orders", "accounts", "services", "finance"].includes(ui.view)) {
   ui.view = "office";
 }
 
 const isStoreMode = new URLSearchParams(location.search).get("store") === "1";
+let adminAuthenticated = isStoreMode;
+let adminLoading = !isStoreMode;
+let adminLoginError = "";
+let adminAccount = null;
+let clientAccounts = [];
+let clientProjects = [];
 
 function icon(name, className = "icon") {
   return `<i data-lucide="${name}" class="${className}" aria-hidden="true"></i>`;
@@ -180,6 +187,11 @@ async function loadState() {
       fetch("/api/state", { cache: "no-store" }),
       fetch("/api/health", { cache: "no-store" })
     ]);
+    if (stateResponse.status === 401) {
+      const error = new Error("AUTH_REQUIRED");
+      error.code = "AUTH_REQUIRED";
+      throw error;
+    }
     if (!stateResponse.ok) throw new Error("State request failed");
     state = normalizeState(await stateResponse.json());
     if (healthResponse.ok) {
@@ -187,10 +199,20 @@ async function loadState() {
       aiConfigured = Boolean(health.aiConfigured);
     }
     online = true;
-    localStorage.setItem("youdan-state", JSON.stringify(state));
-  } catch {
+    localStorage.setItem("suoxiang-state", JSON.stringify(state));
+  } catch (error) {
+    if (error?.code === "AUTH_REQUIRED") {
+      state = null;
+      online = false;
+      adminAuthenticated = false;
+      return;
+    }
     try {
-      const cached = JSON.parse(localStorage.getItem("youdan-state") || "null");
+      const cached = JSON.parse(
+        localStorage.getItem("suoxiang-state") ||
+          localStorage.getItem("youdan-state") ||
+          "null"
+      );
       state = normalizeState(cached || offlineState);
     } catch {
       state = normalizeState(offlineState);
@@ -202,9 +224,101 @@ async function loadState() {
   }
 }
 
+async function loadClientAccounts() {
+  const response = await fetch("/api/admin/client-accounts", { cache: "no-store" });
+  if (response.status === 401) {
+    adminAuthenticated = false;
+    return;
+  }
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(result.error || "客户账号读取失败");
+  clientAccounts = Array.isArray(result.accounts) ? result.accounts : [];
+  clientProjects = Array.isArray(result.projects) ? result.projects : [];
+}
+
+async function loadAdminSession() {
+  adminLoading = true;
+  render();
+  try {
+    const response = await fetch("/api/admin/session", { cache: "no-store" });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      adminAuthenticated = false;
+      state = null;
+      adminAccount = null;
+      adminLoginError = "";
+      return;
+    }
+    adminAuthenticated = true;
+    adminAccount = result.account || null;
+    await loadState();
+    if (adminAuthenticated) await loadClientAccounts();
+  } catch (error) {
+    adminAuthenticated = false;
+    state = null;
+    adminAccount = null;
+    adminLoginError =
+      error instanceof Error ? error.message : "管理后台暂时无法连接";
+  } finally {
+    adminLoading = false;
+    render();
+  }
+}
+
+async function loginAdmin(form) {
+  const data = new FormData(form);
+  const username = String(data.get("username") || "").trim();
+  const password = String(data.get("password") || "");
+  if (!username || !password) {
+    adminLoginError = "请输入管理员账号和密码";
+    render();
+    return;
+  }
+  adminLoading = true;
+  adminLoginError = "";
+  render();
+  try {
+    const response = await fetch("/api/admin/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username, password })
+    });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(result.error || "管理员登录失败");
+    adminAuthenticated = true;
+    adminAccount = result.account || { username };
+    await loadState();
+    await loadClientAccounts();
+    showToast("管理后台已解锁");
+  } catch (error) {
+    adminAuthenticated = false;
+    adminLoginError = error instanceof Error ? error.message : "管理员登录失败";
+  } finally {
+    adminLoading = false;
+    render();
+    requestAnimationFrame(scrollChatToBottom);
+  }
+}
+
+async function logoutAdmin() {
+  try {
+    await fetch("/api/admin/logout", { method: "POST" });
+  } catch {
+    // Clearing the local view still closes the current management session.
+  }
+  adminAuthenticated = false;
+  adminAccount = null;
+  state = null;
+  clientAccounts = [];
+  clientProjects = [];
+  adminLoginError = "已退出管理后台";
+  ui.view = "office";
+  render();
+}
+
 function queueSave() {
   if (isStoreMode) return;
-  localStorage.setItem("youdan-state", JSON.stringify(state));
+  localStorage.setItem("suoxiang-state", JSON.stringify(state));
   clearTimeout(saveTimer);
   saveTimer = setTimeout(async () => {
     if (!online) return;
@@ -214,6 +328,12 @@ function queueSave() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(state)
       });
+      if (response.status === 401) {
+        adminAuthenticated = false;
+        state = null;
+        render();
+        return;
+      }
       if (!response.ok) throw new Error("Save failed");
     } catch {
       online = false;
@@ -233,9 +353,73 @@ function showToast(message) {
   toastTimer = setTimeout(() => toastNode.classList.remove("show"), 2200);
 }
 
+function renderAdminLogin() {
+  return `
+    <main class="admin-login-shell">
+      <section class="admin-login-brand">
+        <div class="brand admin-login-logo">
+          <span class="brand-mark">想</span>
+          <div class="brand-copy">
+            <strong>所想软件</strong>
+            <span>心有所想，行有所成</span>
+          </div>
+        </div>
+        <div class="admin-login-message">
+          <span class="admin-login-kicker">${icon("shield-check", "icon-sm")}经营管理权限</span>
+          <h1>把想法做成<br />真正可用的软件。</h1>
+          <p>管理后台只向平台负责人开放。登录后可查看客户项目、管理客户账号、处理需求与验收。</p>
+        </div>
+        <div class="admin-login-proof">
+          <div>${icon("users-round", "icon-sm")}<span>客户账号与项目权限隔离</span></div>
+          <div>${icon("messages-square", "icon-sm")}<span>AI 产品经理协作记录可追踪</span></div>
+          <div>${icon("chart-no-axes-combined", "icon-sm")}<span>经营数据仅管理员可见</span></div>
+        </div>
+      </section>
+      <section class="admin-login-panel">
+        <form class="admin-login-card" id="admin-login-form">
+          <div class="admin-login-card-head">
+            <span class="login-lock">${icon("lock-keyhole", "icon-lg")}</span>
+            <div>
+              <h2>登录管理后台</h2>
+              <p>使用平台负责人账号继续。</p>
+            </div>
+          </div>
+          ${
+            adminLoginError
+              ? `<div class="login-alert">${icon("circle-alert", "icon-sm")}${escapeHtml(adminLoginError)}</div>`
+              : ""
+          }
+          <label class="login-field">
+            <span>管理员账号</span>
+            <input name="username" autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="请输入管理员账号" required ${adminLoading ? "disabled" : ""} />
+          </label>
+          <label class="login-field">
+            <span>管理员密码</span>
+            <input name="password" type="password" autocomplete="current-password" placeholder="请输入管理员密码" required ${adminLoading ? "disabled" : ""} />
+          </label>
+          <button class="button primary admin-login-submit" type="submit" ${adminLoading ? "disabled" : ""}>
+            ${icon(adminLoading ? "loader-circle" : "log-in", "icon-sm")}
+            ${adminLoading ? "正在验证权限" : "进入管理后台"}
+          </button>
+          <p class="admin-login-note">${icon("shield", "icon-sm")}后台会话采用 HttpOnly Cookie，未登录无法读取任何经营数据。</p>
+        </form>
+      </section>
+    </main>
+  `;
+}
+
 function render() {
+  if (!isStoreMode && adminLoading) {
+    app.innerHTML = `<div style="min-height:100vh;display:grid;place-items:center;color:#69736e;font:14px sans-serif">正在验证管理权限...</div>`;
+    return;
+  }
+  if (!isStoreMode && !adminAuthenticated) {
+    app.innerHTML = renderAdminLogin();
+    hydrateIcons();
+    return;
+  }
   if (!state) {
-    app.innerHTML = `<div style="min-height:100vh;display:grid;place-items:center;color:#69736e;font:14px sans-serif">正在打开有单软件定制...</div>`;
+    app.innerHTML = `<div style="min-height:100vh;display:grid;place-items:center;color:#69736e;font:14px sans-serif">正在打开所想软件...</div>`;
     return;
   }
   app.innerHTML = isStoreMode ? renderStore() : renderAdmin();
@@ -290,20 +474,21 @@ function renderSidebar() {
   const nav = [
     { id: "office", label: "AI 办公室", icon: "messages-square", badge: stats.openTasks.length },
     { id: "orders", label: "订单管道", icon: "columns-3", badge: state.orders.filter((order) => order.status !== "done").length },
-    { id: "services", label: "赚钱产品", icon: "package-open" },
+    { id: "accounts", label: "客户账号", icon: "users-round", badge: clientAccounts.length },
+    { id: "services", label: "产品与方案", icon: "package-open" },
     { id: "finance", label: "收入与回款", icon: "badge-dollar-sign", badge: state.invoices.filter((invoice) => invoice.status !== "paid").length }
   ];
   const capacity = Math.min(92, 58 + state.orders.filter((order) => order.status === "active").length * 8);
   return `
     <aside class="sidebar">
       <div class="brand">
-        <span class="brand-mark">有</span>
+        <span class="brand-mark">想</span>
         <div class="brand-copy">
           <strong>${escapeHtml(state.business.name)}</strong>
-          <span>一个人的 AI 工作室</span>
+          <span>心有所想，行有所成</span>
         </div>
       </div>
-      <button class="workspace-switch" data-action="settings" aria-label="打开工作室设置">
+      <button class="workspace-switch" data-action="settings" aria-label="打开平台设置">
         <span class="workspace-avatar">${escapeHtml(initials(state.business.owner))}</span>
         <span class="workspace-switch-copy">
           <strong>${escapeHtml(state.business.owner)} · 主理人</strong>
@@ -360,7 +545,10 @@ function viewCopy() {
     return { title: "订单管道", subtitle: "从询盘到回款，每一单都在一个视图里推进" };
   }
   if (ui.view === "services") {
-    return { title: "赚钱产品", subtitle: "把能力做成标准化套餐，减少报价与范围扯皮" };
+    return { title: "产品与方案", subtitle: "把想法变成可判断、可拆解、可验收的软件方案" };
+  }
+  if (ui.view === "accounts") {
+    return { title: "客户账号", subtitle: "集中管理客户登录权限、项目归属与密码重置" };
   }
   if (ui.view === "finance") {
     return { title: "收入与回款", subtitle: "盯住现金流，而不是只盯完成了多少任务" };
@@ -378,12 +566,14 @@ function renderTopbar() {
       </div>
       <div class="topbar-actions">
         <span class="status-chip"><span class="online-dot"></span>${aiConfigured ? "真实 AI 已连接" : "本地业务助手"}</span>
+        <span class="admin-identity">${icon("shield-check")}<span>${escapeHtml(adminAccount?.username || "管理员")}</span></span>
         <button class="button ghost" data-action="copy-store-link" title="复制客户下单页链接">
-          ${icon("external-link")} <span>客户下单页</span>
+          ${icon("external-link")} <span>客户销售页</span>
         </button>
         <button class="button primary" data-action="add-order">
           ${icon("plus")} <span>新建订单</span>
         </button>
+        <button class="button ghost icon-only" data-action="admin-logout" title="退出管理后台">${icon("log-out")}</button>
       </div>
     </header>
   `;
@@ -393,9 +583,9 @@ function renderMobileNav() {
   const items = [
     { id: "office", label: "办公室", icon: "messages-square" },
     { id: "orders", label: "订单", icon: "columns-3" },
+    { id: "accounts", label: "账号", icon: "users-round" },
     { id: "services", label: "产品", icon: "package-open" },
-    { id: "finance", label: "收入", icon: "badge-dollar-sign" },
-    { id: "store", label: "客户页", icon: "external-link" }
+    { id: "finance", label: "收入", icon: "badge-dollar-sign" }
   ];
   return `
     <nav class="mobile-nav">
@@ -415,6 +605,7 @@ function renderMobileNav() {
 
 function renderView() {
   if (ui.view === "orders") return renderOrders();
+  if (ui.view === "accounts") return renderAdminAccounts();
   if (ui.view === "services") return renderServices();
   if (ui.view === "finance") return renderFinance();
   return renderOffice();
@@ -510,7 +701,7 @@ function renderChatPanel() {
         <button class="prompt-chip" data-action="use-prompt" data-prompt="列出今天离现金最近的 3 件事">今日赚钱顺序</button>
         <button class="prompt-chip" data-action="use-prompt" data-prompt="帮我把青禾茶事的报价整理成可直接发送的版本">生成报价草案</button>
         <button class="prompt-chip" data-action="use-prompt" data-prompt="指出当前项目最大的交付风险，并给出今天能完成的动作">检查交付风险</button>
-        <button class="prompt-chip" data-action="use-prompt" data-prompt="给 Mori Lab 写一封不尴尬但明确的催款邮件">催尾款邮件</button>
+        <button class="prompt-chip" data-action="use-prompt" data-prompt="给 Mori Lab 写一封清楚、礼貌的付款节点提醒">付款提醒</button>
       </div>
       <div class="composer">
         <div class="composer-box">
@@ -642,6 +833,327 @@ function renderOpsPanel() {
       </section>
     </aside>
   `;
+}
+
+function renderAdminAccounts() {
+  const activeCount = clientAccounts.filter((account) => !account.disabled).length;
+  const disabledCount = clientAccounts.length - activeCount;
+  return `
+    <div class="account-admin-page">
+      <section class="account-admin-summary">
+        <div>
+          <span>客户账号</span>
+          <strong>${clientAccounts.length}</strong>
+          <small>每个账号只连接一个客户项目</small>
+        </div>
+        <div>
+          <span>正常使用</span>
+          <strong>${activeCount}</strong>
+          <small>可以登录客户项目空间</small>
+        </div>
+        <div>
+          <span>已停用</span>
+          <strong>${disabledCount}</strong>
+          <small>停用后现有会话立即失效</small>
+        </div>
+      </section>
+
+      <section class="account-admin-card">
+        <div class="account-admin-head">
+          <div>
+            <span class="account-admin-kicker">${icon("key-round", "icon-sm")}客户登录权限</span>
+            <h2>账号列表</h2>
+            <p>后台不会保存或展示密码原文。需要交付密码时，请重置并一次性复制给客户。</p>
+          </div>
+          <button class="button primary" data-action="add-client-account">
+            ${icon("user-plus", "icon-sm")}新增客户账号
+          </button>
+        </div>
+
+        ${
+          clientAccounts.length
+            ? `
+              <div class="account-admin-table-wrap">
+                <table class="account-admin-table">
+                  <thead>
+                    <tr>
+                      <th>客户项目</th>
+                      <th>登录账号</th>
+                      <th>权限状态</th>
+                      <th>最近登录</th>
+                      <th>操作</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    ${clientAccounts
+                      .map(
+                        (account) => `
+                          <tr>
+                            <td>
+                              <div class="account-project-cell">
+                                <span class="account-project-icon">${icon("folder-lock", "icon-sm")}</span>
+                                <span>
+                                  <strong>${escapeHtml(account.company)}</strong>
+                                  <small>${escapeHtml(account.orderId)} · ${escapeHtml(account.serviceName)}</small>
+                                </span>
+                              </div>
+                            </td>
+                            <td><code class="account-username">${escapeHtml(account.username)}</code></td>
+                            <td>
+                              <span class="account-status ${account.disabled ? "disabled" : "active"}">
+                                <i></i>${account.disabled ? "已停用" : "可登录"}
+                              </span>
+                            </td>
+                            <td>
+                              <span class="account-last-login">${account.lastLoginAt ? formatDateTime(account.lastLoginAt) : "尚未登录"}</span>
+                            </td>
+                            <td>
+                              <div class="account-row-actions">
+                                <button class="button small ghost" data-action="edit-client-account" data-order-id="${escapeHtml(account.orderId)}">${icon("pencil", "icon-sm")}编辑</button>
+                                <button class="button small ghost" data-action="reset-client-password" data-order-id="${escapeHtml(account.orderId)}">${icon("key-round", "icon-sm")}重置密码</button>
+                                <button class="button small ghost" data-action="toggle-client-account" data-order-id="${escapeHtml(account.orderId)}" data-disabled="${account.disabled ? "false" : "true"}">${icon(account.disabled ? "circle-play" : "circle-pause", "icon-sm")}${account.disabled ? "启用" : "停用"}</button>
+                                <button class="button small ghost danger" data-action="delete-client-account" data-order-id="${escapeHtml(account.orderId)}" data-username="${escapeHtml(account.username)}">${icon("trash-2", "icon-sm")}删除</button>
+                              </div>
+                            </td>
+                          </tr>
+                        `
+                      )
+                      .join("")}
+                  </tbody>
+                </table>
+              </div>
+            `
+            : `<div class="empty-state" style="min-height:260px">${icon("users-round", "icon-lg")}还没有客户账号，请先开通客户项目后在这里创建。</div>`
+        }
+      </section>
+
+      <section class="account-security-note">
+        ${icon("shield-check", "icon-lg")}
+        <div>
+          <strong>权限说明</strong>
+          <p>管理员可以查看账号清单、修改账号、停用权限、重置密码和删除账号。客户密码使用 scrypt 哈希保存，任何管理员都无法读取旧密码，只能生成新的临时密码。</p>
+        </div>
+      </section>
+    </div>
+  `;
+}
+
+function openClientAccountModal(orderId = "") {
+  const existing = orderId
+    ? clientAccounts.find((account) => account.orderId === orderId)
+    : null;
+  const availableProjects = clientProjects.filter(
+    (project) =>
+      !clientAccounts.some((account) => account.orderId === project.orderId)
+  );
+
+  if (!existing && !availableProjects.length) {
+    showToast("暂无可开通账号的客户项目，请先在订单里创建客户项目空间");
+    return;
+  }
+
+  openModal(`
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="client-account-modal-title" data-stop-close>
+      <div class="modal-head">
+        <div>
+          <span class="account-admin-kicker">${icon("key-round", "icon-sm")}${existing ? "编辑客户权限" : "新增客户账号"}</span>
+          <h2 id="client-account-modal-title">${existing ? escapeHtml(existing.company) : "为客户项目开通登录账号"}</h2>
+          <p>${existing ? "修改账号、权限或设置新密码。" : "客户只能进入分配给他的项目空间。"}</p>
+        </div>
+        <button class="button icon-only ghost" data-action="close-modal" aria-label="关闭">${icon("x")}</button>
+      </div>
+      <form id="client-account-form" data-order-id="${escapeHtml(orderId)}">
+        <div class="modal-body account-modal-body">
+          ${
+            existing
+              ? `<input type="hidden" name="orderId" value="${escapeHtml(existing.orderId)}" />`
+              : `
+                <label class="field full">
+                  <span>客户项目</span>
+                  <select name="orderId" required>
+                    ${availableProjects
+                      .map(
+                        (project) =>
+                          `<option value="${escapeHtml(project.orderId)}">${escapeHtml(project.company)} · ${escapeHtml(project.orderId)}</option>`
+                      )
+                      .join("")}
+                  </select>
+                </label>
+              `
+          }
+          <label class="field">
+            <span>登录账号</span>
+            <input name="username" value="${escapeHtml(existing?.username || "")}" autocomplete="off" placeholder="例如 client-project" required />
+          </label>
+          <label class="field">
+            <span>${existing ? "设置新密码" : "初始密码"}</span>
+            <input name="password" type="password" minlength="10" maxlength="128" autocomplete="new-password" placeholder="${existing ? "留空则保留原密码" : "留空则自动生成临时密码"}" />
+          </label>
+          ${
+            existing
+              ? `
+                <label class="account-switch-field">
+                  <span>
+                    <strong>允许登录</strong>
+                    <small>关闭后该客户现有会话立即失效</small>
+                  </span>
+                  <input name="enabled" type="checkbox" value="1" ${existing.disabled ? "" : "checked"} />
+                </label>
+              `
+              : ""
+          }
+        </div>
+        <div class="modal-foot">
+          <button class="button ghost" type="button" data-action="close-modal">取消</button>
+          <button class="button primary" type="submit" ${ui.accountModalBusy ? "disabled" : ""}>
+            ${icon(ui.accountModalBusy ? "loader-circle" : "save", "icon-sm")}
+            ${ui.accountModalBusy ? "正在保存" : existing ? "保存修改" : "创建账号"}
+          </button>
+        </div>
+      </form>
+    </div>
+  `);
+}
+
+function showClientCredentials(account, temporaryPassword) {
+  if (!temporaryPassword) return;
+  const workspaceUrl = account.workspaceUrl || `${location.origin}/client.html`;
+  openModal(`
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="credential-title" data-stop-close>
+      <div class="modal-head">
+        <div>
+          <span class="account-admin-kicker">${icon("shield-alert", "icon-sm")}临时密码只显示一次</span>
+          <h2 id="credential-title">客户登录凭证</h2>
+          <p>现在复制并发给客户。关闭后系统无法再次显示明文密码。</p>
+        </div>
+        <button class="button icon-only ghost" data-action="close-modal" aria-label="关闭">${icon("x")}</button>
+      </div>
+      <div class="modal-body">
+        <div class="credential-box">
+          <div><span>登录地址</span><strong>${escapeHtml(workspaceUrl)}</strong></div>
+          <div><span>登录账号</span><strong>${escapeHtml(account.username)}</strong></div>
+          <div><span>临时密码</span><code>${escapeHtml(temporaryPassword)}</code></div>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button class="button ghost" data-action="close-modal">关闭</button>
+        <button class="button primary" data-action="copy-client-credentials" data-username="${escapeHtml(account.username)}" data-password="${escapeHtml(temporaryPassword)}" data-url="${escapeHtml(workspaceUrl)}">${icon("copy", "icon-sm")}复制登录凭证</button>
+      </div>
+    </div>
+  `);
+}
+
+async function submitClientAccountForm(form) {
+  if (ui.accountModalBusy) return;
+  ui.accountModalBusy = true;
+  const submit = form.querySelector('button[type="submit"]');
+  if (submit) submit.disabled = true;
+  const data = new FormData(form);
+  const existingOrderId = form.dataset.orderId;
+  const orderId = String(data.get("orderId") || existingOrderId || "").trim();
+  const payload = {
+    orderId,
+    username: String(data.get("username") || "").trim(),
+    password: String(data.get("password") || ""),
+    disabled:
+      data.get("enabled") === null && existingOrderId
+        ? true
+        : data.get("enabled") !== "1" && existingOrderId
+          ? true
+          : false
+  };
+  try {
+    const response = await fetch(
+      existingOrderId
+        ? `/api/admin/client-accounts/${encodeURIComponent(existingOrderId)}`
+        : "/api/admin/client-accounts",
+      {
+        method: existingOrderId ? "PATCH" : "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload)
+      }
+    );
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(result.error || "客户账号保存失败");
+    await loadClientAccounts();
+    ui.accountModalBusy = false;
+    render();
+    if (result.temporaryPassword) {
+      showClientCredentials(
+        { ...result.account, workspaceUrl: `${location.origin}/client.html` },
+        result.temporaryPassword
+      );
+    } else {
+      closeModal();
+      showToast(existingOrderId ? "客户账号已更新" : "客户账号已创建");
+    }
+  } catch (error) {
+    ui.accountModalBusy = false;
+    showToast(error instanceof Error ? error.message : "客户账号保存失败");
+    if (submit) submit.disabled = false;
+  }
+}
+
+async function resetClientAccountPassword(orderId) {
+  try {
+    const response = await fetch(
+      `/api/admin/client-accounts/${encodeURIComponent(orderId)}`,
+      {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ generatePassword: true })
+      }
+    );
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(result.error || "密码重置失败");
+    await loadClientAccounts();
+    render();
+    showClientCredentials(
+      { ...result.account, workspaceUrl: `${location.origin}/client.html` },
+      result.temporaryPassword
+    );
+  } catch (error) {
+    showToast(error instanceof Error ? error.message : "密码重置失败");
+  }
+}
+
+async function toggleClientAccount(orderId, disabled) {
+  try {
+    const response = await fetch(
+      `/api/admin/client-accounts/${encodeURIComponent(orderId)}`,
+      {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ disabled })
+      }
+    );
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(result.error || "权限更新失败");
+    await loadClientAccounts();
+    render();
+    showToast(disabled ? "客户账号已停用" : "客户账号已启用");
+  } catch (error) {
+    showToast(error instanceof Error ? error.message : "权限更新失败");
+  }
+}
+
+async function removeClientAccount(orderId, username) {
+  if (!window.confirm(`确认删除客户账号「${username}」？删除后该客户会立即失去登录权限。`)) {
+    return;
+  }
+  try {
+    const response = await fetch(
+      `/api/admin/client-accounts/${encodeURIComponent(orderId)}`,
+      { method: "DELETE" }
+    );
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(result.error || "删除失败");
+    await loadClientAccounts();
+    render();
+    showToast("客户账号已删除");
+  } catch (error) {
+    showToast(error instanceof Error ? error.message : "删除失败");
+  }
 }
 
 function renderOrders() {
@@ -923,81 +1435,109 @@ function renderStore() {
     <div class="store-shell">
       <header class="store-nav">
         <a class="store-brand" href="/" style="text-decoration:none">
-          <span class="brand-mark">有</span>
-          <span><strong>${escapeHtml(state.business.name)}</strong><span>软件定制 · 小步快跑</span></span>
+          <span class="brand-mark">想</span>
+          <span><strong>${escapeHtml(state.business.name)}</strong><span>心有所想，行有所成</span></span>
         </a>
         <div class="store-nav-actions">
-          <a class="store-nav-link" href="#packages">套餐与价格</a>
-          <a class="store-nav-link" href="#workspace">项目工作台</a>
-          <a class="store-nav-link" href="#faq">常见问题</a>
+          <a class="store-nav-link" href="#capabilities">能做什么</a>
+          <a class="store-nav-link" href="#workspace">项目空间</a>
+          <a class="store-nav-link" href="#process">怎么合作</a>
           <a class="store-nav-link store-login-link" href="/client.html">客户登录</a>
-          <button class="button primary small" data-action="scroll-store-form">${icon("arrow-down", "icon-sm")}提交需求</button>
+          <button class="button primary small" data-action="scroll-store-form">${icon("sparkles", "icon-sm")}说出想法</button>
         </div>
       </header>
       <main class="store-main">
         <section class="store-intro">
           <div class="store-intro-copy">
-            <div class="store-kicker">${icon("code-2", "icon-sm")}软件定制 · 低预算起步</div>
-            <h1>小预算，也能先做出一个真正能用的业务工具。</h1>
-            <p>预约、报名、询价、登记、审批、数据看板，先选一个最费时间的流程做起来。你只需要说清现在怎么处理、哪里最麻烦，剩下的由我们和你一起拆。</p>
+            <div class="store-kicker">${icon("sparkles", "icon-sm")}软件定制平台 · 心有所想，行有所成</div>
+            <h1>只有你想不到，没有我们做不到。</h1>
+            <p>你不需要先写一份完整需求，也不需要把自己变成技术专家。告诉所想软件你想解决什么问题，AI 产品经理会和你一起把想法拆成清晰、可执行、可验收的软件方案。</p>
             <div class="store-intro-actions">
-              <button class="button primary" data-action="scroll-store-form">${icon("send")}提交软件需求</button>
-              <a class="button ghost" href="#fit" style="text-decoration:none">${icon("blocks")}查看可做范围</a>
+              <button class="button primary" data-action="scroll-store-form">${icon("send")}说出你的软件想法</button>
+              <a class="button ghost" href="#capabilities" style="text-decoration:none">${icon("blocks")}先看能做什么</a>
             </div>
             <div class="store-proof">
-              <span class="proof-item">${icon("badge-dollar-sign", "icon-sm")}¥199 起做需求梳理</span>
-              <span class="proof-item">${icon("file-code-2", "icon-sm")}按模块写清基础范围</span>
-              <span class="proof-item">${icon("folder-lock", "icon-sm")}确认合作后人工开通客户账号</span>
+              <span class="proof-item">${icon("message-square-text", "icon-sm")}从一句想法开始梳理</span>
+              <span class="proof-item">${icon("layers-3", "icon-sm")}覆盖多种软件使用场景</span>
+              <span class="proof-item">${icon("folder-lock", "icon-sm")}客户项目独立空间</span>
             </div>
           </div>
           <aside class="store-brief">
             <div class="store-brief-head">
-              <span>快速对号入座</span>
-              <strong>你更像哪一种情况？</strong>
+              <span>从一个目标开始</span>
+              <strong>你现在想做哪一种软件？</strong>
             </div>
             <div class="store-brief-body">
-              <div class="brief-row"><span>想法很多，还没需求文档</span><strong>需求梳理包</strong></div>
-              <div class="brief-row"><span>预约、报名、询价表单</span><strong>单页工具试做</strong></div>
-              <div class="brief-row"><span>登记、审批、内部看板</span><strong>业务流程定制</strong></div>
-              <div class="store-brief-note">预算不用先选区间。表单里直接写数字、范围或“待讨论”都可以。</div>
+              <div class="brief-row"><span>客户使用的网站、预约或报名工具</span><strong>客户产品</strong></div>
+              <div class="brief-row"><span>内部登记、审批、进销存或协作系统</span><strong>业务系统</strong></div>
+              <div class="brief-row"><span>数据整理、自动化、AI 应用或行业工具</span><strong>效率工具</strong></div>
+              <div class="store-brief-note">还没想清楚也没关系。先把最想解决的问题说出来，AI 产品经理会继续追问。</div>
             </div>
           </aside>
         </section>
-        <section class="store-section" id="packages">
+        <section class="store-section" id="capabilities">
           <div class="store-section-head">
-            <h2>价格先压低，范围先写清</h2>
-            <p>每个套餐只描述基础工作范围。接口、账号体系、复杂权限、第三方服务或临时增加工作项，都会先确认是否接单以及是否补报价。</p>
+            <h2>你想要什么软件，我们就围绕那个目标去实现</h2>
+            <p>不是拿固定模板往需求里套。先从你的业务目标出发，判断第一版应该做成什么、先解决哪一段，再逐步把完整软件做出来。</p>
           </div>
           <div class="store-packages">
             ${services.map((service, index) => renderStorePackage(service, index === 1)).join("")}
           </div>
         </section>
+        <section class="store-section" id="pm">
+          <div class="store-section-head">
+            <h2>你不是在填一张报价表，而是在和 AI 产品经理一起做产品</h2>
+            <p>想法简单，AI 产品经理可以直接拆页面、功能、数据和验收项；需求复杂时，会在平台内部做产品、交互、技术、测试多角色评审，再给你一份统一清楚的方案。</p>
+          </div>
+          <div class="fit-grid">
+            <article class="fit-card">
+              <span class="fit-icon">${icon("message-square-text", "icon-sm")}</span>
+              <h3>先听懂你的目标</h3>
+              <p>不急着报功能，先确认你想服务谁、解决什么问题、第一版最想得到什么结果。</p>
+            </article>
+            <article class="fit-card">
+              <span class="fit-icon">${icon("workflow", "icon-sm")}</span>
+              <h3>把想法变成方案</h3>
+              <p>拆页面、流程、角色、数据与权限，让你看到软件最终会长成什么样。</p>
+            </article>
+            <article class="fit-card">
+              <span class="fit-icon">${icon("users-round", "icon-sm")}</span>
+              <h3>多角色联合评估</h3>
+              <p>复杂需求会从产品、体验、架构、开发与测试角度一起判断，减少后期返工。</p>
+            </article>
+            <article class="fit-card">
+              <span class="fit-icon">${icon("calendar-check-2", "icon-sm")}</span>
+              <h3>有节奏地推进</h3>
+              <p>需求确认后会给初步阶段安排与预计周期，让你知道当前进度和下一步要做什么。</p>
+            </article>
+          </div>
+        </section>
         <section class="store-section" id="workspace">
           <div class="store-section-head">
-            <h2>客户不是等消息，而是在专属项目空间里一起做</h2>
-            <p>确认合作后，工作室会人工开通专属账号。客户使用账号和密码登录，与 AI 工程师描述需求、上传资料、持续确认细节，并在项目空间里申请验收。仅有链接不能进入。</p>
+            <h2>你的项目，始终在一个专属空间里向前推进</h2>
+            <p>平台确认合作后，会为客户开通独立账号。登录后只需要做两件事：把需求告诉 AI 产品经理，完成后进行验收。资料、对话和阶段记录都留在自己的项目里。</p>
           </div>
           <div class="workspace-showcase">
             <div class="workspace-demo" aria-label="客户项目空间界面示意">
               <div class="workspace-demo-head">
-                <span class="demo-brand"><i>有</i><b>客户项目空间</b></span>
+                <span class="demo-brand"><i>想</i><b>客户项目空间</b></span>
                 <span class="demo-secure">${icon("shield-check", "icon-sm")}独立项目</span>
               </div>
               <div class="workspace-demo-body">
                 <div class="demo-rail">
                   <span class="demo-label">当前项目</span>
                   <strong>预约报名工具</strong>
-                  <small>需求确认 · 资料同步</small>
+                  <small>想法实现中</small>
                   <div class="demo-rail-line"></div>
-                  <div class="demo-step active"><i>01</i><span>需求整理</span></div>
-                  <div class="demo-step"><i>02</i><span>方案确认</span></div>
-                  <div class="demo-step"><i>03</i><span>人工验收</span></div>
+                  <div class="demo-step active"><i>01</i><span>说清想法</span></div>
+                  <div class="demo-step"><i>02</i><span>确认方案</span></div>
+                  <div class="demo-step"><i>03</i><span>项目验收</span></div>
                 </div>
                 <div class="demo-chat">
-                  <div class="demo-chat-title"><span>AI 工程师</span><small>仅限当前项目上下文</small></div>
+                  <div class="demo-chat-title"><span>AI 产品经理</span><small>只服务当前项目</small></div>
                   <div class="demo-bubble assistant">先确认一下：现在报名主要通过微信群和表格，对吗？</div>
                   <div class="demo-bubble client">是的，名额和时间段经常要重复确认。</div>
-                  <div class="demo-bubble assistant">那第一版先做：可选时段、剩余名额、报名信息、后台名单。</div>
+                  <div class="demo-bubble assistant">第一版先做可选时段、剩余名额、报名信息和后台名单。初步预计 1-2 周，具体要看范围确认。</div>
                   <div class="demo-composer">继续描述需求…<span>发送</span></div>
                 </div>
                 <div class="demo-files">
@@ -1011,89 +1551,61 @@ function renderStore() {
             <div class="workspace-copy">
               <article class="workspace-point">
                 <span>01</span>
-                <div><h3>真实需求直接进入项目</h3><p>客户不用反复加群、找聊天记录，所有需求、决定和附件都留在一个项目空间。</p></div>
+                <div><h3>只做提需求和验收</h3><p>客户不用理解技术细节，也不用在多个群里找记录。项目空间会持续推进到可以验收。</p></div>
               </article>
               <article class="workspace-point">
                 <span>02</span>
-                <div><h3>AI 工程师连续对话</h3><p>围绕当前项目拆流程、问字段、整理范围，并持续参考客户上传的资料。</p></div>
+                <div><h3>AI 产品经理持续反馈</h3><p>会主动说明初步周期、阶段成果、当前进度和需要你确认的事项，不让客户干等。</p></div>
               </article>
               <article class="workspace-point">
                 <span>03</span>
-                <div><h3>报价与验收仍由人确认</h3><p>AI 不代替工作室报价、收款或拍板验收，关键节点由人工书面确认。</p></div>
+                <div><h3>平台组织实现</h3><p>我们不是传统外包公司，而是把需求、AI 协作、项目管理和验收放在同一个软件定制平台里。</p></div>
               </article>
               <div class="workspace-security">
                 ${icon("folder-lock", "icon-sm")}
-                <p>每个客户只对应一个独立项目目录。项目 AI 不读取工作室后台、财务、其他客户资料或本机其他文件。</p>
+                <p>每个客户只连接自己的项目。对接 AI 不读取平台经营数据、其他客户资料或本机其他文件。</p>
               </div>
             </div>
           </div>
         </section>
-        <section class="store-section" id="fit">
+        <section class="store-section" id="process">
           <div class="store-section-head">
-            <h2>常见可做的软件范围</h2>
-            <p>从一个具体流程开始更容易控制范围。以下只是方向示例，实际功能、接口和部署方式由人工确认。</p>
+            <h2>从想法到可用软件，路径一直很清楚</h2>
+            <p>每一步都有明确产出和确认点。具体周期会随需求范围变化，AI 产品经理会先给出初步估算，再随着方案明确逐步校准。</p>
           </div>
-          <div class="fit-grid">
-            <article class="fit-card">
-              <span class="fit-icon">${icon("calendar-days", "icon-sm")}</span>
-              <h3>预约 / 报名</h3>
-              <p>时间段、名额、报名信息、提交记录和基础通知。</p>
-            </article>
-            <article class="fit-card">
-              <span class="fit-icon">${icon("calculator", "icon-sm")}</span>
-              <h3>询价 / 报价</h3>
-              <p>需求收集、选项计价、报价记录和线索整理。</p>
-            </article>
-            <article class="fit-card">
-              <span class="fit-icon">${icon("workflow", "icon-sm")}</span>
-              <h3>内部登记 / 审批</h3>
-              <p>表单、状态、角色和简单流转，替代散落的表格。</p>
-            </article>
-            <article class="fit-card">
-              <span class="fit-icon">${icon("chart-column", "icon-sm")}</span>
-              <h3>数据整理 / 看板</h3>
-              <p>统一录入、筛选、汇总和基础数据展示。</p>
-            </article>
+          <div class="process-grid">
+            <article class="process-step"><span>01</span><h3>说出想法</h3><p>讲清你想解决的问题、使用对象和希望达到的效果，不需要正式需求文档。</p></article>
+            <article class="process-step"><span>02</span><h3>AI 产品梳理</h3><p>一起拆页面、功能、数据、权限和第一版边界，并给出初步周期与阶段计划。</p></article>
+            <article class="process-step"><span>03</span><h3>进入项目空间</h3><p>确认合作后开通独立账号，继续沟通细节、上传资料和跟进实现。</p></article>
+            <article class="process-step"><span>04</span><h3>确认与验收</h3><p>围绕已经确认的范围查看结果，提交验收意见，再进入后续优化或新阶段。</p></article>
           </div>
         </section>
         <section class="store-section" id="faq">
           <div class="store-section-head">
-            <h2>不用先写一份正式需求文档</h2>
-            <p>把现状、角色、表格、截图和最想解决的问题说清楚就够了。信息不全时，AI 工程师和人工都会继续追问。</p>
+            <h2>你只需要带着想法来，剩下的我们一起想</h2>
+            <p>软件可以很简单，也可以很复杂。先把真实目标说清楚，方案、技术选择和合作方式都可以在后面逐步确定。</p>
           </div>
           <div class="faq-grid">
             <details class="faq-item" open>
               <summary>只有想法，还没整理过需求怎么办？<span>${icon("plus", "icon-sm")}</span></summary>
-              <p>先提交你现在怎么处理这件事、哪些步骤最麻烦。需要的话，从需求梳理包开始，把功能、流程和优先级拆出来。</p>
+              <p>直接说你现在怎么处理、哪里最麻烦。AI 产品经理会通过对话帮你梳理目标、使用场景、功能和优先级。</p>
             </details>
             <details class="faq-item">
-              <summary>预算写不准，可以先问吗？<span>${icon("plus", "icon-sm")}</span></summary>
-              <p>可以。预算栏是自由填写，直接写心理范围、一个数字，或者写“待讨论”都行。先判断需求，再讨论合适的基础范围。</p>
+              <summary>你们和普通外包公司有什么不同？<span>${icon("plus", "icon-sm")}</span></summary>
+              <p>所想软件不是把需求简单转交给外包团队。平台用 AI 产品经理和统一项目管理来完成需求梳理、协作推进与验收，让软件定制过程更透明。</p>
             </details>
             <details class="faq-item">
-              <summary>能不能只先做一个页面或小工具？<span>${icon("plus", "icon-sm")}</span></summary>
-              <p>可以。预约、报名、询价、登记这类单场景工具，适合先做一个小版本验证流程。复杂账号体系、第三方接口和额外模块会单独确认。</p>
+              <summary>复杂需求也能做吗？<span>${icon("plus", "icon-sm")}</span></summary>
+              <p>可以先从核心流程开始。需要多角色、复杂权限、第三方接口或多个端时，平台会做联合评估，再拆成可以分阶段实现的范围。</p>
             </details>
             <details class="faq-item">
               <summary>表格、截图和旧系统资料怎么给你？<span>${icon("plus", "icon-sm")}</span></summary>
-              <p>提交需求时先描述，确认合作后会开通客户项目空间，再把文档、表格、截图或 zip 上传到对应项目里。</p>
+              <p>确认合作后会开通客户项目空间，可上传 Word、Excel、PowerPoint、PDF、WPS、图片、压缩包等常见办公资料。</p>
             </details>
             <details class="faq-item">
               <summary>项目空间为什么不能自己注册？<span>${icon("plus", "icon-sm")}</span></summary>
-              <p>项目空间只服务已人工确认的客户。系统不开放公开注册，也不能只凭链接进入；每个账号只连接对应订单的项目资料。</p>
+              <p>项目空间只服务已确认合作的客户。账号由平台开通，每个账号只连接自己的项目，不会看到其他客户的资料。</p>
             </details>
-          </div>
-        </section>
-        <section class="store-section" id="process">
-          <div class="store-section-head">
-            <h2>从询价到验收，每一步都留痕</h2>
-            <p>需求、报价、沟通、附件和验收都围绕同一个订单推进。先确认是否匹配，再决定是否合作。</p>
-          </div>
-          <div class="process-grid">
-            <article class="process-step"><span>01</span><h3>提交需求</h3><p>说明使用场景、现有流程、想解决的问题和自由填写的预算。</p></article>
-            <article class="process-step"><span>02</span><h3>人工判断与报价</h3><p>确认是否适合做，拆出基础功能和范围，再由人工确认合作方式。</p></article>
-            <article class="process-step"><span>03</span><h3>人工开通客户账号</h3><p>工作室为已确认订单开通账号；客户必须使用账号和密码登录项目空间。</p></article>
-            <article class="process-step"><span>04</span><h3>申请验收</h3><p>客户在项目空间提交验收申请，工作室人工核对范围与尾款。</p></article>
           </div>
         </section>
         <section class="store-section" id="request">
@@ -1101,8 +1613,8 @@ function renderStore() {
         </section>
       </main>
       <footer class="store-footer">
-        <span>${escapeHtml(state.business.name)} · ${escapeHtml(state.settings.defaultPaymentTerms)}</span>
-        <span>软件需求先确认，再决定是否合作</span>
+        <span>${escapeHtml(state.business.name)} · 心有所想，行有所成</span>
+        <span>软件定制平台 · 从想法到可用软件</span>
       </footer>
     </div>
   `;
@@ -1111,16 +1623,16 @@ function renderStore() {
 function renderStorePackage(service, featured = false) {
   return `
     <article class="store-package ${featured ? "featured" : ""}">
-      ${featured ? `<span class="package-badge">单场景工具起步</span>` : `<span class="package-badge">${escapeHtml(service.kicker)}</span>`}
+      ${featured ? `<span class="package-badge">从核心场景开始</span>` : `<span class="package-badge">${escapeHtml(service.kicker)}</span>`}
       <h3>${escapeHtml(service.name)}</h3>
       <p>${escapeHtml(service.description)}</p>
-      <div class="store-price"><strong>${money(service.price)}</strong><span>起 / 先确认基础范围</span></div>
+      <div class="store-price"><strong>按需求评估</strong><span>先梳理目标与范围</span></div>
       <ul class="store-deliverables">
         ${(service.deliverables || [])
           .map((item) => `<li>${icon("check", "icon-sm")}<span>${escapeHtml(item)}</span></li>`)
           .join("")}
       </ul>
-      <button class="button ${featured ? "primary" : "ghost"}" data-action="select-store-service" data-service-id="${service.id}">选择这个套餐</button>
+      <button class="button ${featured ? "primary" : "ghost"}" data-action="select-store-service" data-service-id="${service.id}">从这个方向开始</button>
     </article>
   `;
 }
@@ -1130,20 +1642,20 @@ function renderStoreOrderForm(selected) {
   return `
     <div class="store-order-layout">
       <div class="store-order-copy">
-        <div class="store-form-kicker">${icon("sparkles", "icon-sm")}低门槛提交 · 人工确认是否接单</div>
-        <h2>把你最想省掉的那段流程交给我。</h2>
-        <p>不需要正式需求文档，也不用先决定买哪个套餐。写下现在怎么处理、哪些步骤最费时间、想解决什么问题；预算由你自己填。</p>
+        <div class="store-form-kicker">${icon("sparkles", "icon-sm")}把想法说出来，先让 AI 产品经理帮你梳理</div>
+        <h2>先说你想要什么结果，剩下的我们一起拆。</h2>
+        <p>不需要正式需求文档，也不用先决定最终范围。哪怕只有一句话，也可以先告诉我们你想做什么软件、想解决什么问题。</p>
         <div class="contact-list">
-          <div class="contact-row"><span class="contact-icon">${icon("message-square-text", "icon-sm")}</span><span><strong>信息不全也能提交</strong>AI 和人工会继续追问，不需要一次写完整。</span></div>
-          <div class="contact-row"><span class="contact-icon">${icon("scan-search", "icon-sm")}</span><span><strong>先判断需求边界</strong>额外功能、接口和复杂权限会单独确认。</span></div>
-          <div class="contact-row"><span class="contact-icon">${icon("folder-lock", "icon-sm")}</span><span><strong>合作后进入独立项目空间</strong>客户需求、对话和资料按订单隔离。</span></div>
-          <div class="contact-row"><span class="contact-icon">${icon("wallet", "icon-sm")}</span><span><strong>付款方式先确认</strong>${escapeHtml(state.settings.defaultPaymentTerms)}</span></div>
+          <div class="contact-row"><span class="contact-icon">${icon("message-square-text", "icon-sm")}</span><span><strong>一句想法也能开始</strong>AI 产品经理会继续追问，不需要一次写完整。</span></div>
+          <div class="contact-row"><span class="contact-icon">${icon("scan-search", "icon-sm")}</span><span><strong>先判断可行路径</strong>从业务目标出发，拆出第一版和后续阶段。</span></div>
+          <div class="contact-row"><span class="contact-icon">${icon("calendar-check-2", "icon-sm")}</span><span><strong>主动反馈周期和进度</strong>让你知道大概会做成什么样、当前走到哪里。</span></div>
+          <div class="contact-row"><span class="contact-icon">${icon("folder-lock", "icon-sm")}</span><span><strong>合作后进入独立项目空间</strong>需求、对话和附件只在自己的项目里。</span></div>
         </div>
       </div>
       <div class="store-form-panel">
         <div class="store-form-head">
-          <span>项目需求登记</span>
-          <strong>能说清楚一个真实流程就够了</strong>
+          <span>软件想法登记</span>
+          <strong>你最想让这款软件帮你完成什么？</strong>
         </div>
         <form id="store-request-form">
           <div class="form-grid">
@@ -1160,34 +1672,35 @@ function renderStoreOrderForm(selected) {
               <input id="store-contact" name="contact" required placeholder="邮箱或微信，方便确认需求" />
             </div>
             <div class="field">
-              <label for="store-service">想了解哪个套餐</label>
+              <label for="store-service">从哪个方向开始</label>
               <select id="store-service" name="serviceId">
                 ${services
                   .map(
-                    (service) => `<option value="${service.id}" ${selected?.id === service.id ? "selected" : ""}>${escapeHtml(service.name)} · ${money(service.price)} 起</option>`
+                    (service) => `<option value="${service.id}" ${selected?.id === service.id ? "selected" : ""}>${escapeHtml(service.name)}</option>`
                   )
                   .join("")}
               </select>
             </div>
             <div class="field">
-              <label for="store-project-type">项目类型</label>
+              <label for="store-project-type">更接近哪类软件</label>
               <select id="store-project-type" name="projectType">
-                <option value="预约 / 报名">预约 / 报名</option>
-                <option value="询价 / 报价">询价 / 报价</option>
-                <option value="内部登记 / 审批">内部登记 / 审批</option>
-                <option value="数据整理 / 看板">数据整理 / 看板</option>
+                <option value="客户网站或系统">客户网站或系统</option>
+                <option value="预约 / 报名 / 交易">预约 / 报名 / 交易</option>
+                <option value="内部管理 / 审批 / 协作">内部管理 / 审批 / 协作</option>
+                <option value="数据整理 / 看板 / 自动化">数据整理 / 看板 / 自动化</option>
+                <option value="AI 应用或行业工具">AI 应用或行业工具</option>
                 <option value="其他软件需求">其他软件需求</option>
               </select>
             </div>
-            <div class="field">
-              <label for="store-budget">大致预算</label>
-              <input id="store-budget" name="budget" class="budget-input" placeholder="自由填写：500、1000 左右，或待讨论" />
-              <span class="field-hint">不用选择预设区间，直接写你心里的数字或文字。</span>
+            <div class="field full">
+              <label for="store-brief">你的想法</label>
+              <textarea id="store-brief" name="brief" required placeholder="例如：我想做一个让客户自己预约、选时间、填资料的小程序或网站；现在都用微信和表格登记，经常重复确认。也可以只写一句你最想解决的问题。"></textarea>
+              <span class="field-hint">不用写技术方案，也不用先整理得很完整。先讲清使用场景和想要的结果就够了。</span>
             </div>
             <div class="field full">
-              <label for="store-brief">项目说明</label>
-              <textarea id="store-brief" name="brief" required placeholder="现在用什么方式处理、哪些步骤最费时间、希望软件帮你完成什么，以及有没有必须对接的工具。"></textarea>
-              <span class="field-hint">不用写正式需求文档，能说明使用场景、现有流程和想解决的问题即可。</span>
+              <label for="store-budget">预算参考（可留空）</label>
+              <input id="store-budget" name="budget" class="budget-input" placeholder="如果心里已有范围，可以自己填写；也可以写“等方案后再定”" />
+              <span class="field-hint">我们不会一上来用套餐框住你。先把需求和方案聊清楚，再按同类软件市场情况给出更有诚意的合作方案。</span>
             </div>
             <div class="sr-only" aria-hidden="true">
               <label for="store-website">Website</label>
@@ -1196,9 +1709,9 @@ function renderStoreOrderForm(selected) {
           </div>
           ${ui.storeError ? `<div class="form-error">${escapeHtml(ui.storeError)}</div>` : ""}
           <button class="button primary" type="submit" style="margin-top:17px" ${ui.storeSubmitting ? "disabled" : ""}>
-            ${icon(ui.storeSubmitting ? "loader-circle" : "send", "icon-sm")}${ui.storeSubmitting ? "正在提交..." : "提交软件需求"}
+            ${icon(ui.storeSubmitting ? "loader-circle" : "send", "icon-sm")}${ui.storeSubmitting ? "正在提交..." : "把我的想法告诉平台"}
           </button>
-          <p class="field-hint" style="margin-top:9px">提交后仅代表工作室收到需求，不代表自动接单；最终范围、报价与合作方式由人工确认。</p>
+          <p class="field-hint" style="margin-top:9px">提交后，平台会先根据你的想法整理下一步。后续范围、周期和合作方式会在方案明确后与你确认。</p>
         </form>
       </div>
     </div>
@@ -1210,9 +1723,9 @@ function renderStoreSuccess() {
     <div class="store-form-panel store-success">
       <span class="success-mark">${icon("check", "icon-lg")}</span>
       <span class="success-number">需求编号 ${escapeHtml(ui.storeSuccessId || "")}</span>
-      <h3>需求已进入人工评估</h3>
-      <p>工作室会先核对使用场景、范围与预算。如果适合继续合作，会人工确认报价，并为这个订单开通独立的客户项目空间。</p>
-      <button class="button ghost" data-action="new-store-request">再提交一个需求</button>
+      <h3>你的想法已经进入平台</h3>
+      <p>接下来会先梳理使用场景和第一版方向。如果适合继续推进，平台会与你联系，并开通独立的客户项目空间。</p>
+      <button class="button ghost" data-action="new-store-request">再说一个想法</button>
     </div>
   `;
 }
@@ -1396,8 +1909,8 @@ function openSettingsModal() {
     <div class="modal" role="dialog" aria-modal="true" aria-labelledby="settings-modal-title" data-stop-close>
       <div class="modal-head">
         <div>
-          <h2 id="settings-modal-title">工作室设置</h2>
-          <p>这些信息会用于客户页、收款单和内部报价。</p>
+          <h2 id="settings-modal-title">平台设置</h2>
+          <p>这些信息会用于客户页、项目空间和内部记录。</p>
         </div>
         <button class="button icon-only ghost" data-action="close-modal" aria-label="关闭">${icon("x")}</button>
       </div>
@@ -1405,7 +1918,7 @@ function openSettingsModal() {
         <div class="modal-body">
           <div class="form-grid">
             <div class="field">
-              <label for="business-name">工作室名称</label>
+              <label for="business-name">平台名称</label>
               <input id="business-name" name="name" required value="${escapeHtml(state.business.name)}" />
             </div>
             <div class="field">
@@ -1498,7 +2011,7 @@ async function openProjectWorkspace(orderId, createWorkspace = false) {
     ui.currentProject = result.project;
     ui.currentAccount = result.account || null;
     order.workspaceUrl = ui.projectWorkspaceUrl;
-    localStorage.setItem("youdan-state", JSON.stringify(state));
+    localStorage.setItem("suoxiang-state", JSON.stringify(state));
     render();
     openProjectWorkspaceModal({
       project: result.project,
@@ -1620,7 +2133,7 @@ function openProjectWorkspaceModal({
               }
             </div>
             <form class="project-reply-form" id="project-reply-form" data-order-id="${order.id}">
-              <textarea name="text" rows="3" maxlength="4000" placeholder="以工作室身份补充一条人工说明"></textarea>
+              <textarea name="text" rows="3" maxlength="4000" placeholder="以平台身份补充一条人工说明"></textarea>
               <button class="button primary small" type="submit">${icon("send", "icon-sm")}发送人工消息</button>
             </form>
           </section>
@@ -1658,7 +2171,7 @@ function openProjectWorkspaceModal({
             </section>
             <section class="project-boundary-box">
               ${icon("shield-check", "icon-sm")}
-              <p>AI 仅接收当前项目资料，不读取后台订单、财务、其他客户或本机其他文件。报价和验收仍由你人工确认。</p>
+              <p>AI 仅接收当前项目资料，不读取后台订单、财务、其他客户或本机其他文件。方案和验收仍由你人工确认。</p>
             </section>
           </div>
         </div>
@@ -1673,7 +2186,7 @@ function renderAdminProjectMessage(message) {
     system: "项目系统",
     client: "客户",
     assistant: "AI 工程师",
-    owner: "工作室"
+    owner: "平台"
   };
   return `
     <article class="admin-project-message ${role}">
@@ -1726,7 +2239,7 @@ async function saveProjectAccount(orderId, payload, successMessage) {
   ui.projectWorkspaceUrl = order.workspaceUrl || ui.projectWorkspaceUrl;
   ui.currentAccount = result.account || ui.currentAccount;
   ui.projectTemporaryPassword = result.temporaryPassword || "";
-  localStorage.setItem("youdan-state", JSON.stringify(state));
+  localStorage.setItem("suoxiang-state", JSON.stringify(state));
   openProjectWorkspaceModal({
     project: ui.currentProject,
     order,
@@ -1822,7 +2335,7 @@ function localReply(agentId, message) {
     copy: `先按转化目标拆一版：\n1. 开头用场景与具体结果抢注意力；\n2. 中段只保留三个能被感知的卖点；\n3. 结尾给明确下一步，不用泛泛的“欢迎咨询”。\n\n把产品资料或对应订单发我，我可以继续写首版文案。`,
     design: `客户页先保留四块：可信说明、可购买服务、真实案例、询盘表单。\n\n首屏说清服务对象和基础范围，不写固定交期或效果承诺。每个套餐写清适用边界，额外工作先确认。`,
     ops: `今日排期建议：\n1. 上午先处理进行中订单的阻塞项；\n2. 午前完成报价与催款，这两件事离现金最近；\n3. 下午集中交付；\n4. 下班前只检查已回款、待回款和明日交付。`,
-    chief: `${hottest}\n\n今天优先做离现金最近的三件事：先发高意向报价，再催已交付项目的尾款，最后补能提高转化的客户页案例。`
+    chief: `${hottest}\n\n今天优先做三件事：确认高意向需求的范围，跟进已经约定的付款节点，最后检查客户项目空间的进展反馈。`
   };
   if (/报价|多少钱|成交|预算/.test(message)) return replies.sales;
   if (/文案|内容|卖点|脚本/.test(message)) return replies.copy;
@@ -1919,7 +2432,7 @@ function addOrderFromForm(form) {
   state.tasks.unshift({
     id: createId("task"),
     title: `${order.company} — 完成报价与档期确认`,
-    owner: "有预算",
+    owner: "知衡",
     due: "今天",
     done: false,
     orderId: order.id
@@ -1951,8 +2464,8 @@ function advanceOrder(orderId) {
     if (order.status === "review") {
       state.tasks.unshift({
         id: createId("task"),
-        title: `${order.company} — 发出尾款提醒`,
-        owner: "有预算",
+        title: `${order.company} — 跟进约定付款节点`,
+        owner: "知衡",
         due: "今天",
         done: false,
         orderId: order.id
@@ -2000,7 +2513,7 @@ function saveSettings(form) {
   queueSave();
   closeModal();
   render();
-  showToast("工作室设置已保存");
+  showToast("平台设置已保存");
 }
 
 function saveService(form) {
@@ -2044,7 +2557,7 @@ async function submitStoreRequest(form) {
     ui.storeSubmitting = false;
     ui.storeSuccessId = result.inquiryId;
     render();
-    showToast("询价已提交，工作室会人工联系你");
+    showToast("需求已提交，平台会尽快确认下一步");
   } catch (error) {
     ui.storeSubmitting = false;
     ui.storeError = error instanceof Error ? error.message : "提交失败，请稍后再试";
@@ -2067,6 +2580,40 @@ function handleClick(event) {
   }
   if (action === "settings") {
     openSettingsModal();
+    return;
+  }
+  if (action === "admin-logout") {
+    logoutAdmin();
+    return;
+  }
+  if (action === "add-client-account") {
+    openClientAccountModal();
+    return;
+  }
+  if (action === "edit-client-account") {
+    openClientAccountModal(actionNode.dataset.orderId);
+    return;
+  }
+  if (action === "reset-client-password") {
+    resetClientAccountPassword(actionNode.dataset.orderId);
+    return;
+  }
+  if (action === "toggle-client-account") {
+    toggleClientAccount(
+      actionNode.dataset.orderId,
+      actionNode.dataset.disabled === "true"
+    );
+    return;
+  }
+  if (action === "delete-client-account") {
+    removeClientAccount(actionNode.dataset.orderId, actionNode.dataset.username);
+    return;
+  }
+  if (action === "copy-client-credentials") {
+    copyText(
+      `客户项目空间登录信息\n地址：${actionNode.dataset.url}\n账号：${actionNode.dataset.username}\n临时密码：${actionNode.dataset.password}\n\n请登录后妥善保管，不要转发给无关人员。`,
+      "客户登录凭证已复制"
+    );
     return;
   }
   if (action === "add-order") {
@@ -2232,6 +2779,16 @@ function handleClick(event) {
 }
 
 function handleSubmit(event) {
+  if (event.target.id === "admin-login-form") {
+    event.preventDefault();
+    loginAdmin(event.target);
+    return;
+  }
+  if (event.target.id === "client-account-form") {
+    event.preventDefault();
+    submitClientAccountForm(event.target);
+    return;
+  }
   if (event.target.id === "order-form") {
     event.preventDefault();
     addOrderFromForm(event.target);
@@ -2320,7 +2877,11 @@ function handleDrop(event) {
 }
 
 async function init() {
-  await loadState();
+  if (isStoreMode) {
+    await loadState();
+  } else {
+    await loadAdminSession();
+  }
   render();
   requestAnimationFrame(scrollChatToBottom);
 }
@@ -2337,7 +2898,7 @@ document.addEventListener("drop", handleDrop);
 
 window.addEventListener("hashchange", () => {
   const next = location.hash.replace("#", "");
-  if (["office", "orders", "services", "finance"].includes(next)) {
+  if (["office", "orders", "accounts", "services", "finance"].includes(next)) {
     ui.view = next;
     render();
   }

@@ -30,8 +30,8 @@ const statusDescriptions = {
   inquiry: "正在梳理业务场景和第一版范围",
   quoting: "正在梳理业务场景和第一版范围",
   active: "项目资料和方案正在项目空间内整理",
-  review: "已收到验收申请，等待人工确认",
-  done: "项目已由工作室人工确认完成"
+  review: "已收到验收申请，等待平台确认",
+  done: "项目已由平台确认完成"
 };
 
 function icon(name, className = "icon") {
@@ -86,7 +86,7 @@ function render() {
   if (state.loading) {
     app.innerHTML = `
       <div class="loading-screen">
-        <span class="brand-mark">有</span>
+        <span class="brand-mark">想</span>
         <span>正在打开项目空间...</span>
       </div>
     `;
@@ -98,9 +98,9 @@ function render() {
       <main class="login-shell">
         <section class="login-brand-panel">
           <a class="project-brand login-brand" href="/?store=1">
-            <span class="brand-mark">有</span>
+            <span class="brand-mark">想</span>
             <span class="brand-copy">
-              <strong>有单软件定制</strong>
+              <strong>所想软件</strong>
               <small>客户项目空间</small>
             </span>
           </a>
@@ -112,7 +112,7 @@ function render() {
           <div class="login-boundaries">
             <div>${icon("folder-lock", "icon-sm")}<span>项目资料独立隔离</span></div>
             <div>${icon("bot", "icon-sm")}<span>AI 仅使用当前项目上下文</span></div>
-            <div>${icon("user-round-check", "icon-sm")}<span>报价与验收由人工确认</span></div>
+            <div>${icon("user-round-check", "icon-sm")}<span>提需求、看进度、做验收</span></div>
           </div>
         </section>
         <section class="login-card-wrap">
@@ -121,7 +121,7 @@ function render() {
               <span class="login-lock">${icon("lock-keyhole", "icon-lg")}</span>
               <div>
                 <h2>登录客户项目空间</h2>
-                <p>请使用工作室开通项目时提供的账号和密码。</p>
+                <p>请使用平台开通项目时提供的账号和密码。</p>
               </div>
             </div>
             ${
@@ -158,7 +158,7 @@ function render() {
               ${state.loggingIn ? "正在验证账号" : "进入项目空间"}
             </button>
             <div class="login-help">
-              <span>${icon("info", "icon-sm")}没有账号或忘记密码，请联系工作室重置。</span>
+              <span>${icon("info", "icon-sm")}没有账号或忘记密码，请联系平台管理员重置。</span>
               <a href="/?store=1">查看服务介绍</a>
             </div>
           </form>
@@ -180,15 +180,14 @@ function render() {
     <div class="project-app">
       <header class="project-header">
         <a class="project-brand" href="/?store=1">
-          <span class="brand-mark">有</span>
+          <span class="brand-mark">想</span>
           <span class="brand-copy">
-            <strong>有单软件定制</strong>
+            <strong>所想软件</strong>
             <small>客户项目空间</small>
           </span>
         </a>
         <div class="header-center">
-          <span class="secure-chip">${icon("shield-check", "icon-sm")}账号已认证</span>
-          <span class="project-number">${escapeHtml(state.account?.username || project.orderId)}</span>
+          <span class="project-current"><strong>${escapeHtml(project.company)}</strong><small>${escapeHtml(project.serviceName)}</small></span>
         </div>
         <div class="header-actions">
           <a class="button ghost small" href="/?store=1">${icon("store", "icon-sm")}服务介绍</a>
@@ -200,7 +199,7 @@ function render() {
       <main class="project-layout">
         <aside class="project-rail">
           <section class="project-identity">
-            <div class="eyebrow">${icon("folder-kanban", "icon-sm")}当前项目</div>
+            <div class="eyebrow">${icon("sparkles", "icon-sm")}你的想法正在实现</div>
             <h1>${escapeHtml(project.company)}</h1>
             <p>${escapeHtml(project.serviceName)}</p>
             <div class="status-line">
@@ -208,71 +207,18 @@ function render() {
               <strong>${escapeHtml(status)}</strong>
               <span>${escapeHtml(statusDescriptions[project.status] || "项目资料正在整理")}</span>
             </div>
+            <p class="identity-note">你只需要提需求、了解进度和验收，技术实现由平台组织完成。</p>
           </section>
 
           <section class="rail-section">
-            <div class="rail-title"><span>项目说明</span>${icon("file-text", "icon-sm")}</div>
-            <p class="brief-copy">${escapeHtml(project.brief || "客户尚未补充项目说明。")}</p>
-          </section>
-
-          <section class="rail-section">
-            <div class="rail-title"><span>协作路径</span>${icon("route", "icon-sm")}</div>
+            <div class="rail-title"><span>项目进度</span>${icon("route", "icon-sm")}</div>
             <div class="project-steps">
-              <div class="project-step complete"><span>01</span><div><strong>需求整理</strong><small>业务场景与范围</small></div></div>
-              <div class="project-step ${["active", "review", "done"].includes(project.status) ? "complete" : ""}"><span>02</span><div><strong>方案确认</strong><small>功能与数据边界</small></div></div>
-              <div class="project-step ${["review", "done"].includes(project.status) ? "complete" : ""}"><span>03</span><div><strong>人工验收</strong><small>确认范围与尾款</small></div></div>
+              <div class="project-step complete"><span>01</span><div><strong>说清想法</strong><small>AI 产品经理理解需求</small></div></div>
+              <div class="project-step ${["active", "review", "done"].includes(project.status) ? "complete" : ""}"><span>02</span><div><strong>方案实现</strong><small>围绕确认后的目标推进</small></div></div>
+              <div class="project-step ${["review", "done"].includes(project.status) ? "complete" : ""}"><span>03</span><div><strong>项目验收</strong><small>确认结果与下一步</small></div></div>
             </div>
           </section>
 
-          <section class="boundary-note">
-            ${icon("shield-check", "icon-sm")}
-            <div>
-              <strong>项目安全边界</strong>
-              <p>AI 只接收当前项目文件夹中的资料，不能浏览工作室后台、其他客户资料或本机其他文件。报价与最终验收由人工确认。</p>
-            </div>
-          </section>
-        </aside>
-
-        <section class="chat-workspace">
-          <header class="chat-header">
-            <div class="engineer-profile">
-              <span class="engineer-avatar">AI</span>
-              <span>
-                <strong>有单 AI 工程师</strong>
-                <small><i></i>正在当前项目内协作</small>
-              </span>
-            </div>
-            <div class="chat-header-note">${icon("lock-keyhole", "icon-sm")}仅限当前项目上下文</div>
-          </header>
-
-          <div class="message-thread" id="message-thread" aria-live="polite">
-            <div class="thread-intro">
-              <span>${icon("sparkles", "icon-sm")}</span>
-              <p>先描述现在最费时间的流程，AI 工程师会继续追问并整理需求。</p>
-            </div>
-            ${messages.map(renderMessage).join("")}
-            ${
-              state.sending && !state.streamingMessageId
-                ? `<div class="typing-row"><span class="engineer-avatar small">AI</span><span class="typing-text"><i></i><i></i><i></i>正在整理项目答复</span></div>`
-                : ""
-            }
-          </div>
-
-          <div class="chat-composer">
-            <form id="client-message-form">
-              <textarea id="client-message" name="message" rows="3" maxlength="6000" placeholder="描述业务场景、现有流程、需要保存的信息，或直接提出下一步问题" ${state.sending ? "disabled" : ""}></textarea>
-              <div class="composer-bar">
-                <span>${icon("shield", "icon-sm")}内容仅进入当前项目</span>
-                <button class="send-button" type="submit" ${state.sending ? "disabled" : ""}>
-                  ${icon(state.sending ? "loader-circle" : "arrow-up", "icon-sm")}
-                  ${state.sending ? "整理中" : "发送"}
-                </button>
-              </div>
-            </form>
-          </div>
-        </section>
-
-        <aside class="project-side">
           <section class="side-section file-section">
             <div class="side-heading">
               <div><span>项目资料</span><strong>${files.length}</strong></div>
@@ -303,17 +249,17 @@ function render() {
                         `
                       )
                       .join("")
-                  : `<div class="empty-files">${icon("folder-open", "icon-sm")}暂无附件，可上传 Office、WPS、PDF、表格、图片或压缩包，单个文件最多 20MB</div>`
+                  : `<div class="empty-files">${icon("folder-open", "icon-sm")}可上传 Word、Excel、PPT、PDF、WPS、图片或压缩包，单个文件最多 20MB</div>`
               }
             </div>
           </section>
 
           <section class="side-section acceptance-section">
             <div class="side-heading">
-              <div><span>项目验收</span><strong>${requested ? "待人工确认" : "未申请"}</strong></div>
+              <div><span>项目验收</span><strong>${requested ? "待确认" : "未申请"}</strong></div>
               ${icon("badge-check", "icon-sm")}
             </div>
-            <p>确认当前项目空间中的内容后，可提交验收申请。工作室会人工核对范围与尾款，再作最终确认。</p>
+            <p>当你确认项目结果符合当前阶段目标后，可以在这里提交验收申请。</p>
             <form id="acceptance-form">
               <textarea name="note" rows="2" maxlength="1200" placeholder="可补充验收说明" ${requested ? "disabled" : ""}></textarea>
               <button class="button primary" type="submit" ${requested || state.accepting ? "disabled" : ""}>
@@ -322,13 +268,46 @@ function render() {
               </button>
             </form>
           </section>
-
-          <section class="side-section trust-section">
-            <div class="trust-row">${icon("folder-lock", "icon-sm")}<span>当前客户仅能访问自己的项目目录</span></div>
-            <div class="trust-row">${icon("bot", "icon-sm")}<span>AI 不接触后台经营数据和财务记录</span></div>
-            <div class="trust-row">${icon("user-round-check", "icon-sm")}<span>范围调整与验收结论由人工确认</span></div>
-          </section>
         </aside>
+
+        <section class="chat-workspace">
+          <header class="chat-header">
+            <div class="engineer-profile">
+              <span class="engineer-avatar">AI</span>
+              <span>
+                <strong>所想 AI 产品经理</strong>
+                <small><i></i>负责需求梳理、方案反馈与进度说明</small>
+              </span>
+            </div>
+            <div class="chat-header-note">${icon("lock-keyhole", "icon-sm")}只读取当前项目资料</div>
+          </header>
+
+          <div class="message-thread" id="message-thread" aria-live="polite">
+            <div class="thread-intro">
+              <span>${icon("sparkles", "icon-sm")}</span>
+              <p>直接说你想做什么软件。信息不全也没关系，我会继续追问，并给你初步方案、周期和下一步。</p>
+            </div>
+            ${messages.map(renderMessage).join("")}
+            ${
+              state.sending && !state.streamingMessageId
+                ? `<div class="typing-row"><span class="engineer-avatar small">AI</span><span class="typing-text"><i></i><i></i><i></i>正在整理项目答复</span></div>`
+                : ""
+            }
+          </div>
+
+          <div class="chat-composer">
+            <form id="client-message-form">
+              <textarea id="client-message" name="message" rows="3" maxlength="6000" placeholder="有什么好玩的想法，我都尽可能帮你实现" ${state.sending ? "disabled" : ""}></textarea>
+              <div class="composer-bar">
+                <span>${icon("shield", "icon-sm")}内容只进入你的项目空间 · 支持常见办公文件和图片上传</span>
+                <button class="send-button" type="submit" ${state.sending ? "disabled" : ""}>
+                  ${icon(state.sending ? "loader-circle" : "arrow-up", "icon-sm")}
+                  ${state.sending ? "整理中" : "发送"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </section>
       </main>
     </div>
   `;
@@ -365,7 +344,7 @@ function renderMessage(message) {
       <span class="message-avatar">${isClient ? "客" : isOwner ? "有" : "AI"}</span>
       <div class="message-content">
         <div class="message-meta">
-          <strong>${escapeHtml(message.author || (isClient ? "客户" : "有单 AI 工程师"))}</strong>
+          <strong>${escapeHtml(message.author || (isClient ? "客户" : "所想 AI 产品经理"))}</strong>
           <span>${formatDateTime(message.createdAt)}</span>
         </div>
         <div class="message-bubble">${escapeHtml(message.text)}${isStreaming ? `<span class="stream-cursor" aria-label="正在输出"></span>` : ""}</div>
@@ -568,7 +547,7 @@ async function sendMessage(form) {
   state.project.messages.push({
     id: streamId,
     role: "assistant",
-    author: "有单 AI 工程师",
+    author: "所想 AI 产品经理",
     text: "",
     createdAt: new Date().toISOString()
   });
@@ -673,7 +652,7 @@ async function requestAcceptance(form) {
     const result = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(result.error || "验收申请提交失败");
     state.project = result.project;
-    showToast("验收申请已提交，等待工作室人工确认");
+    showToast("验收申请已提交，平台会尽快确认");
   } catch (error) {
     showToast(error instanceof Error ? error.message : "验收申请提交失败");
   } finally {

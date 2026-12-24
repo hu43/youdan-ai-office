@@ -422,6 +422,22 @@ a {
   gap: 8px;
 }
 
+.project-current strong,
+.project-current small {
+  display: block;
+  text-align: center;
+}
+
+.project-current strong {
+  font-size: 11px;
+}
+
+.project-current small {
+  color: var(--muted);
+  font-size: 8px;
+  margin-top: 2px;
+}
+
 .secure-chip {
   background: var(--teal-soft);
   border-radius: 99px;
@@ -443,21 +459,19 @@ a {
 .project-layout {
   display: grid;
   gap: 14px;
-  grid-template-columns: 270px minmax(420px, 1fr) 292px;
+  grid-template-columns: 285px minmax(0, 1fr);
   margin: 0 auto;
-  max-width: 1560px;
+  max-width: 1380px;
   min-height: calc(100vh - 66px);
   padding: 14px 18px;
 }
 
 .project-rail,
-.project-side,
 .chat-workspace {
   min-height: 0;
 }
 
-.project-rail,
-.project-side {
+.project-rail {
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -465,7 +479,6 @@ a {
 
 .project-identity,
 .rail-section,
-.boundary-note,
 .side-section,
 .chat-workspace {
   background: var(--surface);
@@ -526,6 +539,17 @@ a {
   font-size: 10px;
   grid-column: 2;
   line-height: 1.5;
+}
+
+.identity-note {
+  background: #f2f7f4;
+  border: 1px solid #dae7e1;
+  border-radius: 6px;
+  color: #4d6259;
+  font-size: 9px;
+  line-height: 1.6;
+  margin-top: 14px;
+  padding: 9px 10px;
 }
 
 .rail-section {
@@ -978,7 +1002,7 @@ a {
   display: grid;
   gap: 5px;
   margin-top: 11px;
-  max-height: 260px;
+  max-height: 190px;
   overflow-y: auto;
 }
 
@@ -1103,7 +1127,7 @@ a {
 
 @media (max-width: 1180px) {
   .project-layout {
-    grid-template-columns: 240px minmax(420px, 1fr) 260px;
+    grid-template-columns: 250px minmax(0, 1fr);
   }
 }
 
@@ -1126,16 +1150,6 @@ a {
 
   .project-layout {
     grid-template-columns: 230px minmax(0, 1fr);
-  }
-
-  .project-side {
-    display: grid;
-    grid-column: 1 / -1;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
-
-  .trust-section {
-    min-height: 100%;
   }
 }
 
@@ -1171,8 +1185,21 @@ a {
   }
 
   .project-header {
+    gap: 7px 14px;
     min-height: 60px;
     padding: 9px 14px;
+  }
+
+  .header-center {
+    display: flex;
+    grid-column: 1 / -1;
+    grid-row: 2;
+    justify-content: flex-start;
+  }
+
+  .project-current strong,
+  .project-current small {
+    text-align: left;
   }
 
   .header-actions .button:first-child {
@@ -1185,18 +1212,15 @@ a {
     padding: 10px;
   }
 
+  .chat-workspace {
+    order: 1;
+  }
+
   .project-rail {
     display: grid;
     gap: 8px;
     grid-template-columns: 1fr;
-  }
-
-  .rail-section:nth-of-type(2) {
-    display: none;
-  }
-
-  .boundary-note {
-    display: none;
+    order: 2;
   }
 
   .chat-workspace {
@@ -1216,12 +1240,4 @@ a {
     display: none;
   }
 
-  .project-side {
-    display: grid;
-    grid-template-columns: 1fr;
-  }
-
-  .trust-section {
-    display: none;
-  }
 }

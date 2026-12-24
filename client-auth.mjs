@@ -12,7 +12,7 @@ const passwordMinimumLength = 10;
 const passwordMaximumLength = 128;
 const sessionLifetimeMs = 7 * 24 * 60 * 60 * 1000;
 
-export const clientSessionCookie = "youdan_client_session";
+export const clientSessionCookie = "suoxiang_client_session";
 
 function authError(message, statusCode = 400) {
   const error = new Error(message);
@@ -86,7 +86,7 @@ function verifyPassword(password, account) {
 }
 
 export function createTemporaryPassword() {
-  return `Yd-${randomBytes(8).toString("base64url")}`;
+  return `Sx-${randomBytes(8).toString("base64url")}`;
 }
 
 function suggestedUsername(orderId) {
@@ -123,6 +123,10 @@ function assertUsernameAvailable(accounts, username, orderId) {
 export async function getClientAccount(accountsPath, orderId) {
   const accounts = await loadAccounts(accountsPath);
   return accounts.find((account) => account.orderId === orderId) || null;
+}
+
+export async function listClientAccounts(accountsPath) {
+  return (await loadAccounts(accountsPath)).map(publicAccount);
 }
 
 export async function ensureClientAccount({
@@ -173,7 +177,10 @@ export async function ensureClientAccount({
       ? normalizeUsername(username)
       : account.username;
     assertUsernameAvailable(accounts, nextUsername, orderId);
-    account.username = nextUsername;
+    if (nextUsername !== account.username) {
+      account.username = nextUsername;
+      account.sessionVersion = Number(account.sessionVersion || 0) + 1;
+    }
     if (password || forcePasswordReset) {
       temporaryPassword = password
         ? validatePassword(password)
@@ -208,6 +215,68 @@ export async function setClientPassword({
     password,
     forcePasswordReset: !password
   });
+}
+
+export async function updateClientAccount({
+  accountsPath,
+  orderId,
+  username,
+  password,
+  disabled,
+  forcePasswordReset = false
+}) {
+  const accounts = await loadAccounts(accountsPath);
+  const account = accounts.find((item) => item.orderId === orderId);
+  if (!account) throw authError("客户账号不存在", 404);
+
+  let temporaryPassword = "";
+  let changed = false;
+  const now = new Date().toISOString();
+
+  if (username) {
+    const nextUsername = normalizeUsername(username);
+    assertUsernameAvailable(accounts, nextUsername, orderId);
+    if (nextUsername !== account.username) {
+      account.username = nextUsername;
+      account.sessionVersion = Number(account.sessionVersion || 0) + 1;
+      changed = true;
+    }
+  }
+
+  if (disabled !== undefined && Boolean(disabled) !== Boolean(account.disabled)) {
+    account.disabled = Boolean(disabled);
+    account.sessionVersion = Number(account.sessionVersion || 0) + 1;
+    changed = true;
+  }
+
+  if (password || forcePasswordReset) {
+    temporaryPassword = password
+      ? validatePassword(password)
+      : createTemporaryPassword();
+    const passwordRecord = createPasswordRecord(temporaryPassword);
+    account.passwordSalt = passwordRecord.salt;
+    account.passwordHash = passwordRecord.hash;
+    account.sessionVersion = Number(account.sessionVersion || 0) + 1;
+    changed = true;
+  }
+
+  if (changed) {
+    account.updatedAt = now;
+    await saveAccounts(accountsPath, accounts);
+  }
+
+  return {
+    account: publicAccount(account),
+    temporaryPassword
+  };
+}
+
+export async function deleteClientAccount(accountsPath, orderId) {
+  const accounts = await loadAccounts(accountsPath);
+  const next = accounts.filter((account) => account.orderId !== orderId);
+  if (next.length === accounts.length) return false;
+  await saveAccounts(accountsPath, next);
+  return true;
 }
 
 export async function authenticateClient({
