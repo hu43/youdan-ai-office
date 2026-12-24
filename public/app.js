@@ -1430,6 +1430,19 @@ function renderStore() {
   const services = state.services.filter((service) => service.active);
   const selected = services.find((service) => service.id === ui.storeServiceId) || services[0];
   const selectedId = selected?.id;
+  const storePackage = {
+    id: selectedId || "content-pack",
+    name: "软件定制方案",
+    kicker: "从想法到可用软件",
+    description:
+      "不再把想法梳理、单场景工具和业务流程系统拆成三个方向。我们从你的目标出发，先梳理产品方案，再完成页面、流程、权限、数据和验收，做成真正可以使用的软件。",
+    deliverables: [
+      "需求梳理与第一版产品方案",
+      "页面、流程、角色与权限设计",
+      "软件实现、内部联调与项目空间协作",
+      "阶段验收与后续迭代建议"
+    ]
+  };
   if (selectedId && ui.storeServiceId !== selectedId) ui.storeServiceId = selectedId;
   return `
     <div class="store-shell">
@@ -1480,13 +1493,13 @@ function renderStore() {
             <h2>你想要什么软件，我们就围绕那个目标去实现</h2>
             <p>不是拿固定模板往需求里套。先从你的业务目标出发，判断第一版应该做成什么、先解决哪一段，再逐步把完整软件做出来。</p>
           </div>
-          <div class="store-packages">
-            ${services.map((service, index) => renderStorePackage(service, index === 1)).join("")}
+          <div class="store-packages single">
+            ${renderStorePackage(storePackage, true)}
           </div>
         </section>
         <section class="store-section" id="pm">
           <div class="store-section-head">
-            <h2>你不是在填一张报价表，而是在和 AI 产品经理一起做产品</h2>
+            <h2>从一句想法开始，和 AI 产品经理一起把软件真正做出来</h2>
             <p>想法简单，AI 产品经理可以直接拆页面、功能、数据和验收项；需求复杂时，会在平台内部做产品、交互、技术、测试多角色评审，再给你一份统一清楚的方案。</p>
           </div>
           <div class="fit-grid">
@@ -1638,7 +1651,11 @@ function renderStorePackage(service, featured = false) {
 }
 
 function renderStoreOrderForm(selected) {
-  const services = state.services.filter((service) => service.active);
+  const activeService =
+    selected ||
+    state.services.find((service) => service.active) ||
+    state.services[0];
+  const serviceId = activeService?.id || "content-pack";
   return `
     <div class="store-order-layout">
       <div class="store-order-copy">
@@ -1672,13 +1689,9 @@ function renderStoreOrderForm(selected) {
               <input id="store-contact" name="contact" required placeholder="邮箱或微信，方便确认需求" />
             </div>
             <div class="field">
-              <label for="store-service">从哪个方向开始</label>
+              <label for="store-service">方案类型</label>
               <select id="store-service" name="serviceId">
-                ${services
-                  .map(
-                    (service) => `<option value="${service.id}" ${selected?.id === service.id ? "selected" : ""}>${escapeHtml(service.name)}</option>`
-                  )
-                  .join("")}
+                <option value="${serviceId}">软件定制方案 · 从想法到可用软件</option>
               </select>
             </div>
             <div class="field">

@@ -29,6 +29,7 @@ import {
   ensureAdminAccount,
   resolveAdminSession
 } from "./admin-auth.mjs";
+import { loadProviderEnvironment } from "./ai-provider.mjs";
 
 const rootDir = fileURLToPath(new URL(".", import.meta.url));
 const publicDir = join(rootDir, "public");
@@ -42,6 +43,8 @@ const port = Number(process.env.PORT || 4173);
 const defaultAiBaseUrl = "http://192.168.110.103:3425";
 const defaultAiModel = "deveco/DeepSeek-V4.1-Flash-1017";
 const loginRequestWindows = new Map();
+
+await loadProviderEnvironment(rootDir);
 
 const defaultState = {
   business: {

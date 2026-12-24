@@ -2527,6 +2527,14 @@ p {
   grid-template-columns: repeat(3, minmax(0, 1fr));
 }
 
+.store-packages.single {
+  grid-template-columns: minmax(0, 820px);
+}
+
+.store-packages.single .store-package {
+  min-height: 0;
+}
+
 .store-package {
   background: #fbf9f2;
   border: 1px solid rgba(31, 57, 49, 0.16);

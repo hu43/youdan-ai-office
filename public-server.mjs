@@ -20,6 +20,7 @@ import {
   parseCookies,
   verifyClientSession
 } from "./client-auth.mjs";
+import { loadProviderEnvironment } from "./ai-provider.mjs";
 
 const rootDir = fileURLToPath(new URL(".", import.meta.url));
 const publicDir = join(rootDir, "public");
@@ -31,6 +32,9 @@ const clientSessionSecretPath = join(dataDir, "client-session.secret");
 const port = Number(process.env.PUBLIC_PORT || 4174);
 const defaultAiBaseUrl = "http://192.168.110.103:3425";
 const defaultAiModel = "deveco/DeepSeek-V4.1-Flash-1017";
+const maintenanceReply = "系统维护中，请联系管理员。";
+
+await loadProviderEnvironment(rootDir);
 
 const mimeTypes = {
   ".html": "text/html; charset=utf-8",
@@ -342,21 +346,7 @@ async function resolveClient(request) {
 }
 
 function scopedLocalReply(project) {
-  return `我已经收到「${project.company}」这次的想法，会把它当成一个真实产品来推进。
-
-我先按产品经理、交互、技术和测试四个角度做了一轮初步判断：
-- 第一步先把业务目标、使用角色和核心流程说清楚；
-- 再把第一版页面、功能、数据和权限拆成可确认的方案；
-- 如果第一版只解决一个核心场景，通常可以按 3-10 个工作日做初步评估；涉及后台、复杂权限、多个角色或第三方接口时，会拆成更长一些的阶段。
-
-这个时间只是根据当前信息做的初步估算，范围确认后会再给你更准确的阶段安排。
-
-现在请先补充三点：
-1. 谁会使用这款软件，他们最想完成什么；
-2. 现在这件事按什么步骤处理，最麻烦的是哪一段；
-3. 第一版最想先解决哪一个问题。
-
-你也可以直接上传表格、截图、文档或参考案例，我会继续结合当前项目资料整理。`;
+  return maintenanceReply;
 }
 
 async function emitChunkedReply(text, onDelta) {
@@ -371,9 +361,9 @@ async function emitChunkedReply(text, onDelta) {
 async function streamScopedAiReply(project, onDelta) {
   const apiKey = process.env.OPENAI_API_KEY;
   if (!apiKey) {
-    const reply = scopedLocalReply(project);
+    const reply = maintenanceReply;
     await emitChunkedReply(reply, onDelta);
-    return { reply, mode: "local" };
+    return { reply, mode: "maintenance" };
   }
 
   const baseUrl = (process.env.OPENAI_BASE_URL || defaultAiBaseUrl).replace(/\/$/, "");
@@ -388,16 +378,19 @@ async function streamScopedAiReply(project, onDelta) {
 
 工作方式：
 - 你面对的是客户，不是工程师。用中文、用业务语言沟通，先理解客户真正想得到的结果，再给具体产品方案。
+- 客户是在和你一起做产品，不是在提交一张通用问卷。客户已经说清楚目标时，先正面回应“这个产品会怎么用、第一版长什么样、关键流程是什么”，再补充必要的确认问题；不要用固定模板敷衍，也不要把客户原话丢掉。
 - 客户需求简单时，你直接完成产品梳理：目标、用户、页面、功能、数据结构、权限边界和验收项。
 - 客户需求复杂时，你必须在内部从产品经理、交互/视觉、架构、开发、测试五个角色做联合评审，再输出一份统一、清楚、不互相矛盾的结论。不要向客户展示冗长的角色表演，只呈现评审后的结果。
-- 当客户提出一个较完整的软件想法，或你已经有足够信息时，主动给出：
+- 当客户提出一个软件想法时，先针对这个想法给出可执行的第一版产品方案。信息足够时直接给出：
   1. 我理解的目标；
-  2. 第一版建议范围；
-  3. 初步周期范围与阶段产出；
-  4. 当前需要客户确认的 1-3 个关键问题。
+  2. 用户会看到和操作的页面与流程；
+  3. 第一版功能和数据如何组织；
+  4. 初步周期范围与阶段产出；
+  5. 当前最多 1-3 个真正影响方案的确认问题。
 - 初步周期参考：单场景轻量工具通常 3-10 个工作日；带账号、后台或多角色的系统通常 2-6 周；复杂业务流程、多端或第三方集成通常 4-10 周。根据当前已知信息判断，不要编造精确日期。
 - 不主动把对话拉向预算、付款或报价。客户主动询问价格时，说明会按同类软件市场情况和确认后的范围给出更合适的方案，不在需求尚未梳理清楚前报价。
 - 客户看不到进度时，要主动说明当前阶段、已经确认的内容、正在解决的问题和下一步。
+- 不要声称已经完成开发、部署或验收，除非当前项目记录明确证明已经完成。
 - 回答务实、清楚，有层次但不要长篇堆砌。一次优先推进一个可确认的步骤。
 
 当前项目：${project.company}
@@ -435,18 +428,17 @@ ${clientSafeBrief(project.brief)}
 
   if (!response.ok) {
     const errorText = await response.text();
-    const error = new Error(`AI 工程师暂时没有返回结果，请稍后重试（${response.status}）`);
-    error.statusCode = 502;
     console.error(`Project AI provider error ${response.status}: ${errorText.slice(0, 240)}`);
-    throw error;
+    await emitChunkedReply(maintenanceReply, onDelta);
+    return { reply: maintenanceReply, mode: "maintenance" };
   }
 
   const contentType = String(response.headers.get("content-type") || "").toLowerCase();
   if (!contentType.includes("text/event-stream")) {
     const data = await response.json();
-    const reply = data.choices?.[0]?.message?.content?.trim() || scopedLocalReply(project);
+    const reply = data.choices?.[0]?.message?.content?.trim() || maintenanceReply;
     await emitChunkedReply(reply, onDelta);
-    return { reply, mode: "provider" };
+    return { reply, mode: reply === maintenanceReply ? "maintenance" : "provider" };
   }
 
   if (!response.body) {
@@ -496,9 +488,9 @@ ${clientSafeBrief(project.brief)}
   if (buffer.trim()) processLine(buffer);
 
   if (!reply) {
-    const fallback = scopedLocalReply(project);
+    const fallback = maintenanceReply;
     await emitChunkedReply(fallback, onDelta);
-    return { reply: fallback, mode: "local" };
+    return { reply: fallback, mode: "maintenance" };
   }
 
   return {
@@ -712,8 +704,19 @@ const server = createServer(async (request, response) => {
       } catch (error) {
         console.error(error);
         sendEvent({
-          type: "error",
-          error: error instanceof Error ? error.message : "AI 工程师回复失败"
+          type: "delta",
+          text: maintenanceReply
+        });
+        const reply = await appendProjectMessage(projectsDir, project, {
+          role: "assistant",
+          author: "所想 AI 产品经理",
+          text: maintenanceReply
+        });
+        sendEvent({
+          type: "done",
+          reply,
+          mode: "maintenance",
+          project: publicProject(project)
         });
       } finally {
         if (!response.writableEnded) response.end();

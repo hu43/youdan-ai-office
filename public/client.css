@@ -723,6 +723,14 @@ a {
   gap: 5px;
 }
 
+.chat-header-note.maintenance {
+  background: #fff4dc;
+  border-radius: 99px;
+  color: #9a5a00;
+  font-weight: 700;
+  padding: 6px 9px;
+}
+
 .message-thread {
   display: flex;
   flex: 1;
@@ -1238,6 +1246,10 @@ a {
 
   .chat-header-note {
     display: none;
+  }
+
+  .chat-header-note.maintenance {
+    display: flex;
   }
 
 }

@@ -5,6 +5,7 @@ const state = {
   project: null,
   account: null,
   authenticated: false,
+  aiConnected: false,
   loading: true,
   loggingIn: false,
   sending: false,
@@ -106,7 +107,7 @@ function render() {
           </a>
           <div class="login-message">
             <span class="secure-chip">${icon("shield-check", "icon-sm")}仅限已确认客户</span>
-            <h1>项目只在<br />你的账号里打开</h1>
+            <h1>你的想法由我们来实现。</h1>
             <p>项目空间采用邀请制账号登录。每个账号只连接自己的项目，需求、对话和附件不会跨项目展示。</p>
           </div>
           <div class="login-boundaries">
@@ -279,7 +280,10 @@ function render() {
                 <small><i></i>负责需求梳理、方案反馈与进度说明</small>
               </span>
             </div>
-            <div class="chat-header-note">${icon("lock-keyhole", "icon-sm")}只读取当前项目资料</div>
+            <div class="chat-header-note ${state.aiConnected ? "" : "maintenance"}">
+              ${icon(state.aiConnected ? "lock-keyhole" : "triangle-alert", "icon-sm")}
+              ${state.aiConnected ? "只读取当前项目资料" : "系统维护中，请联系管理员。"}
+            </div>
           </header>
 
           <div class="message-thread" id="message-thread" aria-live="polite">
@@ -441,6 +445,7 @@ async function loadSession(silent = false) {
     const result = await response.json().catch(() => ({}));
     if (response.status === 401) {
       state.authenticated = false;
+      state.aiConnected = false;
       state.project = null;
       state.account = null;
       state.loginError = silent
@@ -451,6 +456,7 @@ async function loadSession(silent = false) {
     if (!response.ok) throw new Error(result.error || "项目空间暂时无法打开");
     state.project = result.project;
     state.account = result.account || null;
+    state.aiConnected = Boolean(result.aiConnected);
     state.authenticated = true;
     state.error = "";
     state.loginError = "";
@@ -495,6 +501,7 @@ async function login(form) {
     if (!response.ok) throw new Error(result.error || "账号或密码不正确");
     state.project = result.project;
     state.account = result.account || { username };
+    state.aiConnected = Boolean(result.aiConnected);
     state.authenticated = true;
     state.loginError = "";
     showToast("账号验证通过，项目空间已打开");
@@ -574,14 +581,21 @@ async function sendMessage(form) {
       result = await response.json();
       state.project = result.project;
     }
-    showToast(result.mode === "provider" ? "AI 工程师已回复" : "项目需求已记录");
-  } catch (error) {
-    if (state.project?.messages) {
-      state.project.messages = state.project.messages.filter(
-        (item) => item.id !== streamId
-      );
+    if (result.mode === "provider") {
+      showToast("AI 产品经理已回复");
+    } else if (result.mode === "maintenance") {
+      showToast("系统维护中，请联系管理员。");
+    } else {
+      showToast("项目需求已记录");
     }
-    showToast(error instanceof Error ? error.message : "消息暂时无法发送");
+  } catch (error) {
+    const pendingReply = state.project?.messages?.find(
+      (item) => item.id === streamId
+    );
+    if (pendingReply) {
+      pendingReply.text = "系统维护中，请联系管理员。";
+    }
+    showToast("系统维护中，请联系管理员。");
     await loadSession(true);
   } finally {
     state.streamingMessageId = "";
