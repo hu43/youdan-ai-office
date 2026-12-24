@@ -83,7 +83,18 @@ function showToast(message) {
   state.toastTimer = setTimeout(() => toastNode.classList.remove("show"), 2400);
 }
 
-function render() {
+function isThreadNearBottom(thread) {
+  return thread.scrollHeight - thread.scrollTop - thread.clientHeight < 72;
+}
+
+function render(options = {}) {
+  const previousThread = document.querySelector("#message-thread");
+  const previousScrollTop = previousThread?.scrollTop || 0;
+  const followThread =
+    options.scrollToBottom ||
+    !previousThread ||
+    isThreadNearBottom(previousThread);
+
   if (state.loading) {
     app.innerHTML = `
       <div class="loading-screen">
@@ -301,7 +312,7 @@ function render() {
 
           <div class="chat-composer">
             <form id="client-message-form">
-              <textarea id="client-message" name="message" rows="3" maxlength="6000" placeholder="有什么好玩的想法，我都尽可能帮你实现" ${state.sending ? "disabled" : ""}></textarea>
+              <textarea id="client-message" name="message" rows="2" maxlength="6000" placeholder="有什么好玩的想法，我都尽可能帮你实现" ${state.sending ? "disabled" : ""}></textarea>
               <div class="composer-bar">
                 <span>${icon("shield", "icon-sm")}内容只进入你的项目空间 · 支持常见办公文件和图片上传</span>
                 <button class="send-button" type="submit" ${state.sending ? "disabled" : ""}>
@@ -316,7 +327,16 @@ function render() {
     </div>
   `;
   hydrateIcons();
-  scrollThreadToBottom();
+  requestAnimationFrame(() => {
+    const thread = document.querySelector("#message-thread");
+    if (!thread) return;
+    thread.scrollTop = followThread
+      ? thread.scrollHeight
+      : Math.min(
+          previousScrollTop,
+          Math.max(0, thread.scrollHeight - thread.clientHeight)
+        );
+  });
 }
 
 function fileIcon(name) {
@@ -362,7 +382,6 @@ function scheduleStreamRender() {
   state.streamRenderFrame = requestAnimationFrame(() => {
     state.streamRenderFrame = 0;
     render();
-    scrollThreadToBottom();
   });
 }
 
@@ -425,13 +444,6 @@ async function readStreamedReply(response, streamId) {
   return { mode };
 }
 
-function scrollThreadToBottom() {
-  requestAnimationFrame(() => {
-    const thread = document.querySelector("#message-thread");
-    if (thread) thread.scrollTop = thread.scrollHeight;
-  });
-}
-
 async function loadSession(silent = false) {
   if (!silent) {
     state.loading = true;
@@ -472,7 +484,7 @@ async function loadSession(silent = false) {
     }
   } finally {
     state.loading = false;
-    render();
+    render({ scrollToBottom: !silent });
   }
 }
 
@@ -510,8 +522,7 @@ async function login(form) {
       error instanceof Error ? error.message : "登录失败，请稍后再试";
   } finally {
     state.loggingIn = false;
-    render();
-    scrollThreadToBottom();
+    render({ scrollToBottom: true });
   }
 }
 
@@ -558,8 +569,7 @@ async function sendMessage(form) {
     text: "",
     createdAt: new Date().toISOString()
   });
-  render();
-  scrollThreadToBottom();
+  render({ scrollToBottom: true });
 
   try {
     const response = await fetch("/api/client/messages", {
@@ -601,7 +611,6 @@ async function sendMessage(form) {
     state.streamingMessageId = "";
     state.sending = false;
     render();
-    scrollThreadToBottom();
     document.querySelector("#client-message")?.focus();
   }
 }
