@@ -4,6 +4,7 @@ import { extname, join, resolve, sep } from "node:path";
 
 const projectIdPattern = /^[A-Za-z0-9_-]{1,80}$/;
 const fileIdPattern = /^[a-f0-9]{32}$/;
+const conversationIdPattern = /^conv-[A-Za-z0-9-]{8,100}$/;
 
 const textExtensions = new Set([
   ".txt",
@@ -116,6 +117,144 @@ function createError(message, statusCode = 400) {
   const error = new Error(message);
   error.statusCode = statusCode;
   return error;
+}
+
+function newConversationId() {
+  return `conv-${randomUUID()}`;
+}
+
+function cleanConversationTitle(value, fallback = "新对话") {
+  const title = String(value || "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 52);
+  return title || fallback;
+}
+
+function conversationTitleFromMessage(text) {
+  return cleanConversationTitle(
+    String(text || "")
+      .replace(/\r?\n+/g, " ")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 34),
+    "新对话"
+  );
+}
+
+function migrateProjectConversations(project) {
+  let changed = false;
+  const now = new Date().toISOString();
+  const fallbackId = newConversationId();
+  const existingConversations = Array.isArray(project.conversations)
+    ? project.conversations
+    : [];
+  const normalized = [];
+  const seen = new Set();
+
+  for (const item of existingConversations) {
+    const id = String(item?.id || "");
+    if (!conversationIdPattern.test(id) || seen.has(id)) continue;
+    seen.add(id);
+    normalized.push({
+      id,
+      title: cleanConversationTitle(item.title),
+      createdAt: item.createdAt || project.createdAt || now,
+      updatedAt: item.updatedAt || item.createdAt || project.updatedAt || now
+    });
+  }
+
+  if (!normalized.length) {
+    normalized.push({
+      id: fallbackId,
+      title: "项目初始对话",
+      createdAt: project.createdAt || now,
+      updatedAt: project.updatedAt || now
+    });
+  }
+  if (normalized.length !== existingConversations.length) {
+    changed = true;
+  }
+  if (
+    !Array.isArray(project.conversations) ||
+    normalized.some((item, index) => {
+      const source = existingConversations[index];
+      return (
+        !source ||
+        source.id !== item.id ||
+        source.title !== item.title ||
+        source.createdAt !== item.createdAt ||
+        source.updatedAt !== item.updatedAt
+      );
+    })
+  ) {
+    changed = true;
+  }
+  project.conversations = normalized;
+
+  const validIds = new Set(normalized.map((item) => item.id));
+  const fallback = normalized[0].id;
+  for (const message of Array.isArray(project.messages) ? project.messages : []) {
+    if (!validIds.has(String(message.conversationId || ""))) {
+      message.conversationId = fallback;
+      changed = true;
+    }
+  }
+  for (const event of Array.isArray(project.executionLog) ? project.executionLog : []) {
+    if (!validIds.has(String(event.conversationId || ""))) {
+      event.conversationId = fallback;
+      changed = true;
+    }
+  }
+
+  if (!validIds.has(String(project.activeConversationId || ""))) {
+    project.activeConversationId = fallback;
+    changed = true;
+  }
+  return changed;
+}
+
+export function ensureProjectConversation(project, conversationId) {
+  migrateProjectConversations(project);
+  const requestedId = String(conversationId || "");
+  if (conversationIdPattern.test(requestedId)) {
+    const found = project.conversations.find((item) => item.id === requestedId);
+    if (found) return found;
+  }
+  const active =
+    project.conversations.find((item) => item.id === project.activeConversationId) ||
+    project.conversations[0];
+  project.activeConversationId = active.id;
+  return active;
+}
+
+export function createProjectConversation(project, { title = "新对话" } = {}) {
+  migrateProjectConversations(project);
+  if (project.conversations.length >= 40) {
+    throw createError("最多保留 40 个 AI 对话，请先归档或删除旧对话", 400);
+  }
+  const now = new Date().toISOString();
+  const conversation = {
+    id: newConversationId(),
+    title: cleanConversationTitle(title),
+    createdAt: now,
+    updatedAt: now
+  };
+  project.conversations.push(conversation);
+  project.activeConversationId = conversation.id;
+  return conversation;
+}
+
+export function setActiveProjectConversation(project, conversationId) {
+  migrateProjectConversations(project);
+  const target = project.conversations.find(
+    (item) => item.id === String(conversationId || "")
+  );
+  if (!target) {
+    throw createError("AI 对话不存在", 404);
+  }
+  project.activeConversationId = target.id;
+  return target;
 }
 
 function clampProgress(value, fallback) {
@@ -238,6 +377,7 @@ export async function createProject({
   const now = new Date().toISOString();
   const message = {
     id: randomUUID(),
+    conversationId: newConversationId(),
     role: "system",
     author: "所想项目助理",
     text:
@@ -262,9 +402,20 @@ export async function createProject({
     currentStage: initialState === "done" ? "等待客户验收" : "需求与方案梳理",
     createdAt: now,
     updatedAt: now,
+    activeConversationId: "",
+    conversations: [],
     messages: [message],
     files: []
   };
+  project.activeConversationId = message.conversationId;
+  project.conversations = [
+    {
+      id: message.conversationId,
+      title: "项目初始对话",
+      createdAt: now,
+      updatedAt: now
+    }
+  ];
 
   await writeJsonAtomic(join(root, "project.json"), project);
   return project;
@@ -277,7 +428,8 @@ export async function loadProject(projectsDir, projectId) {
     const project = JSON.parse(await readFile(filePath, "utf8"));
     const brandChanged = migrateProjectBrand(project);
     const workflowChanged = migrateProjectWorkflow(project);
-    if (brandChanged || workflowChanged) {
+    const conversationChanged = migrateProjectConversations(project);
+    if (brandChanged || workflowChanged || conversationChanged) {
       await writeJsonAtomic(filePath, project);
     }
     return project;
@@ -306,8 +458,10 @@ export async function findProjectByToken(projectsDir, state, token) {
 }
 
 export async function appendProjectMessage(projectsDir, project, message) {
+  const conversation = ensureProjectConversation(project, message.conversationId);
   const nextMessage = {
     id: message.id || randomUUID(),
+    conversationId: conversation.id,
     role: message.role,
     author: String(message.author || "").slice(0, 80),
     text: String(message.text || "").slice(0, 12_000),
@@ -321,6 +475,10 @@ export async function appendProjectMessage(projectsDir, project, message) {
   project.messages.push(nextMessage);
   if (project.messages.length > 500) {
     project.messages = project.messages.slice(-500);
+  }
+  conversation.updatedAt = nextMessage.createdAt;
+  if (message.role === "client" && conversation.title === "新对话") {
+    conversation.title = conversationTitleFromMessage(nextMessage.text);
   }
   await saveProject(projectsDir, project);
   return nextMessage;

@@ -24,6 +24,7 @@ function cleanText(value, maxLength) {
 function publicEvent(event) {
   return {
     id: event.id,
+    conversationId: event.conversationId || "",
     kind: event.kind,
     label: event.label,
     detail: event.detail,
@@ -158,6 +159,7 @@ export function publicExecutionEvent(event) {
 export function createProjectExecutionRecorder({
   projectsDir,
   project,
+  conversationId = "",
   onEvent
 }) {
   async function persist(event) {
@@ -175,6 +177,7 @@ export function createProjectExecutionRecorder({
     const kind = allowedKinds.has(input.kind) ? input.kind : "system";
     const event = {
       id: `exec-${Date.now().toString(36)}-${randomUUID().slice(0, 8)}`,
+      conversationId: String(conversationId || project.activeConversationId || ""),
       kind,
       label: cleanText(input.label || "执行项目操作", 100),
       detail: cleanText(input.detail || "", 600),

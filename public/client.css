@@ -1521,6 +1521,118 @@ a {
   padding: 2px 7px;
 }
 
+.conversation-section {
+  padding: 12px;
+}
+
+.new-conversation-button {
+  align-items: center;
+  background: var(--forest);
+  border: 1px solid var(--forest);
+  border-radius: 7px;
+  color: #fff;
+  display: flex;
+  gap: 8px;
+  margin-top: 10px;
+  min-height: 43px;
+  padding: 7px 9px;
+  text-align: left;
+  width: 100%;
+}
+
+.new-conversation-button:hover {
+  background: #0f3028;
+}
+
+.new-conversation-button > span {
+  min-width: 0;
+}
+
+.new-conversation-button strong,
+.new-conversation-button small {
+  display: block;
+}
+
+.new-conversation-button strong {
+  font-size: 10px;
+}
+
+.new-conversation-button small {
+  color: #c9d8d2;
+  font-size: 8px;
+  line-height: 1.4;
+  margin-top: 2px;
+}
+
+.conversation-list {
+  display: grid;
+  gap: 5px;
+  margin-top: 9px;
+  max-height: 194px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-color: #a8b5af transparent;
+  scrollbar-width: thin;
+}
+
+.conversation-item {
+  align-items: center;
+  background: #f8f7f2;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  color: var(--ink);
+  display: grid;
+  gap: 7px;
+  grid-template-columns: 23px minmax(0, 1fr) 14px;
+  min-height: 43px;
+  padding: 6px 7px;
+  text-align: left;
+  width: 100%;
+}
+
+.conversation-item:hover {
+  background: #f1f4ef;
+  border-color: var(--line);
+}
+
+.conversation-item.active {
+  background: var(--teal-soft);
+  border-color: #bddbd3;
+  color: #104f45;
+}
+
+.conversation-item-icon {
+  align-items: center;
+  background: rgba(255, 255, 255, 0.7);
+  border-radius: 5px;
+  display: flex;
+  height: 23px;
+  justify-content: center;
+  width: 23px;
+}
+
+.conversation-item-copy {
+  min-width: 0;
+}
+
+.conversation-item-copy strong,
+.conversation-item-copy small {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.conversation-item-copy strong {
+  font-size: 9px;
+}
+
+.conversation-item-copy small {
+  color: var(--muted);
+  font-size: 8px;
+  margin-top: 3px;
+}
+
 .icon-button {
   align-items: center;
   background: transparent;

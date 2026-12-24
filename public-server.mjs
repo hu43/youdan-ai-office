@@ -5,10 +5,13 @@ import { extname, join, normalize, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   appendProjectMessage,
+  createProjectConversation,
+  ensureProjectConversation,
   loadProject,
   readProjectFile,
   saveProject,
-  saveProjectFile
+  saveProjectFile,
+  setActiveProjectConversation
 } from "./project-store.mjs";
 import {
   createProjectExecutionRecorder,
@@ -17,6 +20,7 @@ import {
   validateProjectWorkspace,
   writeProjectPrototype
 } from "./project-execution.mjs";
+import { buildReadyToUseApp } from "./ready-app.mjs";
 import {
   authenticateClient,
   clearClientSessionCookieHeader,
@@ -337,6 +341,13 @@ function clientSafeBrief(brief) {
 }
 
 function publicProject(project) {
+  const activeConversation = ensureProjectConversation(
+    project,
+    project.activeConversationId
+  );
+  const activeMessages = (project.messages || []).filter(
+    (message) => message.conversationId === activeConversation.id
+  );
   return {
     id: project.id,
     orderId: project.orderId,
@@ -355,11 +366,28 @@ function publicProject(project) {
       ? `/api/client/preview?version=${encodeURIComponent(project.preview.version || "")}`
       : "",
     executionLog: (project.executionLog || [])
+      .filter((event) => event.conversationId === activeConversation.id)
       .slice(-80)
       .map((event) => publicExecutionEvent(event)),
     createdAt: project.createdAt,
     updatedAt: project.updatedAt,
-    messages: (project.messages || []).slice(-160).map((message) => ({
+    activeConversationId: activeConversation.id,
+    conversations: (project.conversations || [])
+      .map((conversation) => ({
+        id: conversation.id,
+        title: conversation.title,
+        createdAt: conversation.createdAt,
+        updatedAt: conversation.updatedAt,
+        messageCount: (project.messages || []).filter(
+          (message) => message.conversationId === conversation.id
+        ).length
+      }))
+      .sort(
+        (left, right) =>
+          new Date(right.updatedAt || 0).getTime() -
+          new Date(left.updatedAt || 0).getTime()
+      ),
+    messages: activeMessages.slice(-160).map((message) => ({
       id: message.id,
       role: message.role,
       author: message.author,
@@ -434,10 +462,6 @@ async function resolveClient(request) {
   };
 }
 
-function scopedLocalReply(project) {
-  return maintenanceReply;
-}
-
 async function emitChunkedReply(text, onDelta) {
   const characters = Array.from(String(text || ""));
   const chunkSize = 18;
@@ -484,141 +508,46 @@ function deliverableFileName(project) {
   return `${base || "软件"}-可直接使用版.html`;
 }
 
-function extractHtmlDocument(content) {
-  let value = String(content || "").trim();
-  const fenced = value.match(/```(?:html)?\s*([\s\S]*?)```/i);
-  if (fenced) value = fenced[1].trim();
-  const startMatch = value.match(/<!doctype html|<html[\s>]/i);
-  const start = startMatch?.index ?? -1;
-  const end = value.toLowerCase().lastIndexOf("</html>");
-  if (start >= 0 && end > start) {
-    value = value.slice(start, end + 7).trim();
-  }
-  return value;
-}
-
 async function generateProjectPrototype({
   project,
+  conversationId,
   customerMessage,
   execution,
   onActivity
 }) {
-  const apiKey = process.env.OPENAI_API_KEY;
-  const baseUrl = (process.env.OPENAI_BASE_URL || defaultAiBaseUrl).replace(/\/$/, "");
-  const model = process.env.OPENAI_MODEL || defaultAiModel;
-  if (!apiKey) {
-    return { ok: false, reason: "AI 服务暂时不可用" };
-  }
-
   let activeEvent = null;
   try {
     activeEvent = await execution.start({
       kind: "thought",
-      label: "确认本轮执行方式",
+      label: "拆解本轮交付要求",
       detail:
-        "已识别为明确的实现指令。本轮会生成可直接使用的应用文件、写入项目隔离工作区，并运行本地结构校验。",
+        "已识别为明确的实现指令。本轮直接装配可交付应用文件，不再等待上游模型整页生成，避免只有回复没有文件。",
       progress: 56
+    });
+    const conversation = ensureProjectConversation(project, conversationId);
+    const scopedProject = {
+      ...project,
+      messages: (project.messages || []).filter(
+        (message) => message.conversationId === conversation.id
+      )
+    };
+    const app = buildReadyToUseApp({
+      project: scopedProject,
+      customerMessage
     });
     await execution.finish(activeEvent, {
       status: "done",
       detail:
-        "执行范围已确定：只修改当前项目工作区，不访问其他客户资料，不执行客户提供的命令。",
-      progress: 60
+        "已根据当前项目资料确定应用结构和核心业务闭环，执行范围只限当前项目工作区。",
+      output: `${app.label} · ${Buffer.byteLength(app.html)} bytes`,
+      progress: 66
     });
 
     onActivity?.({
       id: "implementation",
-      label: "生成可直接使用版",
+      label: "装配可直接使用版",
       status: "running",
-      detail: "正在把已确认的需求转成可立即使用的应用文件",
-      progress: 66
-    });
-
-    const history = (project.messages || [])
-      .filter((message) => message.role !== "system")
-      .slice(-16)
-      .map((message) => {
-        const role = ["assistant", "owner"].includes(message.role) ? "助手" : "客户";
-        return `${role}：${String(message.text || "").slice(0, 1800)}`;
-      })
-      .join("\n\n");
-    const prompt = `你是「所想软件」的执行工程师。请根据当前客户项目资料，直接生成一个单文件、可直接使用的 HTML Web 应用。
-
-要求：
-- 只输出完整 HTML 源码，不要 Markdown 代码块，不要解释。
-- 页面必须真实可点击，使用内联 CSS 和内联 JavaScript。
-- 使用响应式布局，桌面和手机都能正常使用。
-- 这是客户可以直接投入使用的交付成果，不是演示稿、不是空壳原型。
-- 核心业务流程必须完整闭环，能够新增、编辑、删除、查询和管理真实业务数据。
-- 不要放“敬请期待”“待开发”“示例按钮”等占位内容，不要要求用户再安装或运行其他程序。
-- 使用浏览器本地 localStorage 保存业务数据，并做好异常兼容，刷新或下次打开后数据仍应保留。
-- 不得加载任何外部脚本、样式、字体、图片或接口。
-- 不得使用 eval、内联敏感信息、网络请求或 cookie。
-- 围绕客户最重要的业务流程实现，不要做营销落地页。
-- 如果资料不足，对缺失字段做合理的默认配置，并保证核心流程可以直接操作。
-
-项目方向：${project.serviceName}
-客户说明：
-${clientSafeBrief(project.brief)}
-
-最近对话：
-${history || "暂无"}
-
-本轮客户指令：
-${String(customerMessage || "").slice(0, 3000)}`;
-
-    activeEvent = await execution.start({
-      kind: "command",
-      label: "调用 AI 生成应用文件",
-      detail: "请求 AI 按当前项目需求生成单文件 HTML",
-      command: `POST /chat/completions  model=${model}  stream=false`,
-      progress: 62
-    });
-    const response = await fetch(`${baseUrl}/chat/completions`, {
-      method: "POST",
-      headers: {
-        Accept: "application/json",
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${apiKey}`
-      },
-      signal: AbortSignal.timeout(120_000),
-      body: JSON.stringify({
-        model,
-        temperature: 0.2,
-        max_tokens: 6000,
-        stream: false,
-        messages: [{ role: "user", content: prompt }]
-      })
-    });
-    if (!response.ok) {
-      const errorText = await response.text();
-      console.error(
-        `Prototype AI provider error ${response.status}: ${errorText.slice(0, 240)}`
-      );
-      await execution.finish(activeEvent, {
-        status: "error",
-        detail: "AI 应用生成服务没有正常返回",
-        output: `HTTP ${response.status}`,
-        progress: 62
-      });
-      return { ok: false, reason: "AI 应用生成失败" };
-    }
-
-    const result = await response.json();
-    const html = extractHtmlDocument(result.choices?.[0]?.message?.content || "");
-    if (html.length < 200) {
-      await execution.finish(activeEvent, {
-        status: "error",
-        detail: "AI 没有返回可校验的应用文件",
-        output: "empty or incomplete prototype",
-        progress: 62
-      });
-      return { ok: false, reason: "应用内容不完整" };
-    }
-    await execution.finish(activeEvent, {
-      status: "done",
-      detail: "AI 已返回完整应用文件",
-      output: `received ${Buffer.byteLength(html)} bytes`,
+      detail: "正在生成完整页面、数据结构和可直接操作的业务流程",
       progress: 70
     });
 
@@ -629,7 +558,7 @@ ${String(customerMessage || "").slice(0, 3000)}`;
       command: `write data/projects/${project.id}/workspace/index.html`,
       progress: 74
     });
-    const written = await writeProjectPrototype(projectsDir, project.id, html);
+    const written = await writeProjectPrototype(projectsDir, project.id, app.html);
     await execution.finish(activeEvent, {
       status: "done",
       detail: "应用文件已真实写入",
@@ -662,16 +591,16 @@ ${String(customerMessage || "").slice(0, 3000)}`;
       updatedAt: new Date().toISOString()
     };
     project.currentStage = "可直接使用版已生成，可打开、下载和继续完善";
-    project.progressPercent = Math.max(Number(project.progressPercent || 0), 82);
+    project.progressPercent = Math.max(Number(project.progressPercent || 0), 94);
     await saveProject(projectsDir, project);
     onActivity?.({
       id: "implementation",
       label: "可直接使用版已生成",
       status: "done",
-      detail: "应用已写入并通过校验，可直接打开使用或下载保存",
-      progress: 90
+      detail: `${app.label}已写入并通过校验，可直接打开使用或下载保存`,
+      progress: 94
     });
-    return { ok: true, written, validation, html };
+    return { ok: true, written, validation, html: app.html };
   } catch (error) {
     console.error(error);
     if (activeEvent) {
@@ -702,7 +631,7 @@ ${String(customerMessage || "").slice(0, 3000)}`;
 
 async function streamScopedAiReply(
   project,
-  { onDelta, onActivity, execution, customerMessage } = {}
+  { onDelta, onActivity, execution, customerMessage, conversationId } = {}
 ) {
   const reportActivity = async (activity, delay = 0) => {
     onActivity?.(activity);
@@ -713,6 +642,13 @@ async function streamScopedAiReply(
   const startExecution = (input) => execution?.start(input);
   const finishExecution = (event, patch) =>
     event ? execution.finish(event, patch) : Promise.resolve();
+  const conversation = ensureProjectConversation(
+    project,
+    conversationId || project.activeConversationId
+  );
+  const conversationMessages = (project.messages || []).filter(
+    (message) => message.conversationId === conversation.id
+  );
 
   const contextEvent = await startExecution({
     kind: "command",
@@ -733,14 +669,14 @@ async function streamScopedAiReply(
       id: "context",
       label: "读取当前项目资料",
       status: "done",
-      detail: `已载入 ${project.messages?.length || 0} 条对话、${project.files?.length || 0} 个项目附件`,
+      detail: `已载入 ${conversationMessages.length} 条对话、${project.files?.length || 0} 个项目附件`,
       progress: 18
     },
     90
   );
   await finishExecution(contextEvent, {
     status: "done",
-    detail: `已读取当前项目 ${project.messages?.length || 0} 条对话和 ${project.files?.length || 0} 个附件索引`,
+    detail: `已读取当前对话 ${conversationMessages.length} 条消息和 ${project.files?.length || 0} 个附件索引`,
     output: "project context loaded",
     progress: 18
   });
@@ -816,13 +752,14 @@ async function streamScopedAiReply(
 
 当前项目：${project.company}
 项目方向：${project.serviceName}
+当前 AI 对话：${conversation.title}
 客户说明：
 ${clientSafeBrief(project.brief)}
 
 当前项目附件：
 ${fileContext}`;
 
-  const history = (project.messages || [])
+  const history = conversationMessages
     .filter((message) => message.role !== "system")
     .slice(-24)
     .map((message) => ({
@@ -1004,7 +941,7 @@ ${fileContext}`;
   };
 }
 
-async function requestClientAcceptance(client, note) {
+async function requestClientAcceptance(client, note, conversationId) {
   const { state, order, project } = client;
   if (project.acceptanceStatus === "accepted") {
     const error = new Error("本阶段已经完成验收，无需重复提交");
@@ -1018,8 +955,10 @@ async function requestClientAcceptance(client, note) {
   }
   const cleanNote = cleanMultiline(note, 1200);
   const text = cleanNote ? `申请验收：${cleanNote}` : "客户已在项目空间提交验收申请，请确认本阶段结果与下一步。";
+  const conversation = setActiveProjectConversation(project, conversationId);
 
   await appendProjectMessage(projectsDir, project, {
+    conversationId: conversation.id,
     role: "client",
     author: project.client || "客户",
     text
@@ -1173,6 +1112,46 @@ const server = createServer(async (request, response) => {
       return;
     }
 
+    if (url.pathname === "/api/client/conversations" && request.method === "POST") {
+      const client = await resolveClient(request);
+      if (isClientRateLimited(`conversations:${client.order.id}`, 30)) {
+        sendJson(response, 429, { error: "新建对话太频繁，请稍后再试" });
+        return;
+      }
+      const conversation = createProjectConversation(client.project);
+      await appendProjectMessage(projectsDir, client.project, {
+        conversationId: conversation.id,
+        role: "system",
+        author: "所想项目助理",
+        text:
+          "这是一个全新的 AI 对话。我会从这条对话开始理解你的需求，不会带入其他对话里的聊天记录。直接说说这次想做什么。"
+      });
+      sendJson(response, 201, {
+        ok: true,
+        project: publicProject(client.project)
+      });
+      return;
+    }
+
+    if (
+      url.pathname === "/api/client/conversations/select" &&
+      request.method === "POST"
+    ) {
+      const client = await resolveClient(request);
+      if (isClientRateLimited(`conversation-switch:${client.order.id}`, 120)) {
+        sendJson(response, 429, { error: "切换对话太频繁，请稍后再试" });
+        return;
+      }
+      const payload = await readJsonBody(request);
+      setActiveProjectConversation(client.project, payload.conversationId);
+      await saveProject(projectsDir, client.project);
+      sendJson(response, 200, {
+        ok: true,
+        project: publicProject(client.project)
+      });
+      return;
+    }
+
     if (url.pathname === "/api/client/preview" && request.method === "GET") {
       const client = await resolveClient(request);
       if (!client.project.preview?.available) {
@@ -1211,7 +1190,12 @@ const server = createServer(async (request, response) => {
         return;
       }
       const { project } = client;
+      const conversation = setActiveProjectConversation(
+        project,
+        payload.conversationId
+      );
       await appendProjectMessage(projectsDir, project, {
+        conversationId: conversation.id,
         role: "client",
         author: project.client || "客户",
         text: message
@@ -1234,6 +1218,7 @@ const server = createServer(async (request, response) => {
       const execution = createProjectExecutionRecorder({
         projectsDir,
         project,
+        conversationId: conversation.id,
         onEvent: (event) => {
           sendEvent({ type: "execution", execution: event });
         }
@@ -1262,6 +1247,7 @@ const server = createServer(async (request, response) => {
           : await streamScopedAiReply(project, {
               execution,
               customerMessage: message,
+              conversationId: conversation.id,
               onDelta: (text) => {
                 sendEvent({ type: "delta", text });
               },
@@ -1278,6 +1264,7 @@ const server = createServer(async (request, response) => {
           );
           const buildResult = await generateProjectPrototype({
             project,
+            conversationId: conversation.id,
             customerMessage: message,
             execution,
             onActivity: (activity) => {
@@ -1299,6 +1286,7 @@ const server = createServer(async (request, response) => {
             };
             await saveProject(projectsDir, project);
             reply = await appendProjectMessage(projectsDir, project, {
+              conversationId: conversation.id,
               role: "assistant",
               author: "所想 AI 产品经理",
               text: "可直接使用版已经做好，文件在下面。可以立即打开使用，也可以下载保存。",
@@ -1318,6 +1306,7 @@ const server = createServer(async (request, response) => {
               Math.max(Number(project.progressPercent || 0), 64)
             );
             reply = await appendProjectMessage(projectsDir, project, {
+              conversationId: conversation.id,
               role: "assistant",
               author: "所想 AI 产品经理",
               text: `这一版还没有生成成功：${buildResult.reason || "请补充一点关键需求后再试"}。执行终端保留了真实记录，不会把未完成的结果当成已完成。`
@@ -1345,6 +1334,7 @@ const server = createServer(async (request, response) => {
             progress: 91
           });
           reply = await appendProjectMessage(projectsDir, project, {
+            conversationId: conversation.id,
             role: "assistant",
             author: "所想 AI 产品经理",
             text: replyText,
@@ -1387,6 +1377,7 @@ const server = createServer(async (request, response) => {
           text: maintenanceReply
         });
         const reply = await appendProjectMessage(projectsDir, project, {
+          conversationId: conversation.id,
           role: "assistant",
           author: "所想 AI 产品经理",
           text: maintenanceReply
@@ -1411,7 +1402,12 @@ const server = createServer(async (request, response) => {
       }
       const payload = await readJsonBody(request);
       const file = await saveProjectFile(projectsDir, client.project, payload);
+      const conversation = setActiveProjectConversation(
+        client.project,
+        payload.conversationId
+      );
       await appendProjectMessage(projectsDir, client.project, {
+        conversationId: conversation.id,
         role: "system",
         author: "项目空间",
         text: `客户上传了附件：${file.name}`
@@ -1463,7 +1459,12 @@ const server = createServer(async (request, response) => {
         feedbackId: feedback.id
       });
       await saveState(client.state);
+      const conversation = setActiveProjectConversation(
+        client.project,
+        payload.conversationId
+      );
       await appendProjectMessage(projectsDir, client.project, {
+        conversationId: conversation.id,
         role: "system",
         author: "建议与投诉",
         text:
@@ -1482,7 +1483,15 @@ const server = createServer(async (request, response) => {
         return;
       }
       const payload = await readJsonBody(request);
-      sendJson(response, 201, await requestClientAcceptance(client, payload.note));
+      sendJson(
+        response,
+        201,
+        await requestClientAcceptance(
+          client,
+          payload.note,
+          payload.conversationId
+        )
+      );
       return;
     }
 

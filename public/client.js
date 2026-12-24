@@ -11,6 +11,8 @@ const state = {
   sending: false,
   uploading: false,
   accepting: false,
+  creatingConversation: false,
+  switchingConversation: false,
   feedbackOpen: false,
   feedbackSending: false,
   error: "",
@@ -390,6 +392,15 @@ function render(options = {}) {
   const currentStage = project.currentStage || "需求与方案梳理";
   const messages = project.messages || [];
   const files = project.files || [];
+  const conversations = project.conversations || [];
+  const activeConversation = conversations.find(
+    (conversation) => conversation.id === project.activeConversationId
+  );
+  const conversationBusy =
+    state.sending ||
+    state.uploading ||
+    state.creatingConversation ||
+    state.switchingConversation;
 
   app.innerHTML = `
     <div class="project-app">
@@ -426,6 +437,48 @@ function render(options = {}) {
             <p class="identity-note">你只需要提需求、了解进度和验收，技术实现由平台组织完成。</p>
           </section>
 
+          <section class="side-section conversation-section">
+            <div class="side-heading">
+              <div><span>AI 对话</span><strong>${conversations.length}</strong></div>
+              ${icon("messages-square", "icon-sm")}
+            </div>
+            <button
+              class="new-conversation-button"
+              type="button"
+              data-action="new-conversation"
+              ${conversationBusy ? "disabled" : ""}
+            >
+              ${icon(state.creatingConversation ? "loader-circle" : "message-square-plus", "icon-sm")}
+              <span>
+                <strong>${state.creatingConversation ? "正在新建..." : "新建 AI 对话"}</strong>
+                <small>全新上下文，不带入其他聊天记录</small>
+              </span>
+            </button>
+            <div class="conversation-list" aria-label="我的 AI 对话">
+              ${conversations
+                .map(
+                  (conversation) => `
+                    <button
+                      class="conversation-item ${conversation.id === project.activeConversationId ? "active" : ""}"
+                      type="button"
+                      data-action="select-conversation"
+                      data-conversation-id="${escapeHtml(conversation.id)}"
+                      ${conversationBusy ? "disabled" : ""}
+                      aria-current="${conversation.id === project.activeConversationId ? "true" : "false"}"
+                    >
+                      <span class="conversation-item-icon">${icon("message-square", "icon-sm")}</span>
+                      <span class="conversation-item-copy">
+                        <strong>${escapeHtml(conversation.title || "新对话")}</strong>
+                        <small>${conversation.messageCount ? `${conversation.messageCount} 条消息` : "全新对话"} · ${formatDateTime(conversation.updatedAt)}</small>
+                      </span>
+                      ${conversation.id === project.activeConversationId ? icon("check", "icon-sm") : ""}
+                    </button>
+                  `
+                )
+                .join("")}
+            </div>
+          </section>
+
           <section class="rail-section">
             <div class="rail-title"><span>项目进度</span>${icon("route", "icon-sm")}</div>
             <div class="project-steps">
@@ -442,7 +495,7 @@ function render(options = {}) {
           <section class="side-section file-section">
             <div class="side-heading">
               <div><span>项目资料</span><strong>${files.length}</strong></div>
-              <button class="icon-button" data-action="choose-file" title="上传项目资料" ${state.uploading ? "disabled" : ""}>
+              <button class="icon-button" data-action="choose-file" title="上传项目资料" ${conversationBusy ? "disabled" : ""}>
                 ${icon(state.uploading ? "loader-circle" : "upload", "icon-sm")}
               </button>
             </div>
@@ -525,7 +578,7 @@ function render(options = {}) {
               <span class="engineer-avatar">AI</span>
               <span>
                 <strong>所想 AI 产品经理</strong>
-                <small><i></i>负责需求梳理、方案反馈与进度说明</small>
+                <small><i></i>${escapeHtml(activeConversation?.title || "当前 AI 对话")} · 负责需求梳理与进度说明</small>
               </span>
             </div>
             <div class="chat-header-note ${state.aiConnected ? "" : "maintenance"}">
@@ -551,10 +604,10 @@ function render(options = {}) {
 
               <div class="chat-composer">
                 <form id="client-message-form">
-                  <textarea id="client-message" name="message" rows="2" maxlength="6000" placeholder="有什么好玩的想法，我都尽可能帮你实现" ${state.sending ? "disabled" : ""}></textarea>
+                  <textarea id="client-message" name="message" rows="2" maxlength="6000" placeholder="有什么好玩的想法，我都尽可能帮你实现" ${conversationBusy ? "disabled" : ""}></textarea>
                   <div class="composer-bar">
                     <span>${icon("shield", "icon-sm")}内容只进入你的项目空间 · 支持办公文件、图片和视频上传</span>
-                    <button class="send-button" type="submit" ${state.sending ? "disabled" : ""}>
+                    <button class="send-button" type="submit" ${conversationBusy ? "disabled" : ""}>
                       ${icon(state.sending ? "loader-circle" : "arrow-up", "icon-sm")}
                       ${state.sending ? "整理中" : "发送"}
                     </button>
@@ -992,7 +1045,14 @@ async function logout() {
 }
 
 async function sendMessage(form) {
-  if (state.sending) return;
+  if (
+    state.sending ||
+    state.uploading ||
+    state.creatingConversation ||
+    state.switchingConversation
+  ) {
+    return;
+  }
   const input = form.querySelector("textarea");
   const message = String(input?.value || "").trim();
   if (!message) {
@@ -1007,8 +1067,10 @@ async function sendMessage(form) {
   state.activities = streamActivities();
   const streamId = `stream-${Date.now()}`;
   state.streamingMessageId = streamId;
+  const conversationId = state.project.activeConversationId;
   state.project.messages.push({
     id: `local-${Date.now()}`,
+    conversationId,
     role: "client",
     author: state.project.client || "客户",
     text: message,
@@ -1016,6 +1078,7 @@ async function sendMessage(form) {
   });
   state.project.messages.push({
     id: streamId,
+    conversationId,
     role: "assistant",
     author: "所想 AI 产品经理",
     text: "",
@@ -1028,7 +1091,7 @@ async function sendMessage(form) {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       credentials: "same-origin",
-      body: JSON.stringify({ message })
+      body: JSON.stringify({ message, conversationId })
     });
     if (!response.ok) {
       const result = await response.json().catch(() => ({}));
@@ -1082,6 +1145,10 @@ function readFileAsBase64(file) {
 
 async function uploadFile(file) {
   if (!file || state.uploading) return;
+  if (state.sending || state.creatingConversation || state.switchingConversation) {
+    showToast("请等待当前 AI 回复完成后再上传");
+    return;
+  }
   if (file.size > 20 * 1024 * 1024) {
     showToast("单个文件不能超过 20MB");
     return;
@@ -1098,7 +1165,8 @@ async function uploadFile(file) {
       body: JSON.stringify({
         name: file.name,
         type: file.type || "application/octet-stream",
-        data
+        data,
+        conversationId: state.project.activeConversationId
       })
     });
     const result = await response.json().catch(() => ({}));
@@ -1134,7 +1202,10 @@ async function requestAcceptance(form) {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       credentials: "same-origin",
-      body: JSON.stringify({ note: String(data.get("note") || "") })
+      body: JSON.stringify({
+        note: String(data.get("note") || ""),
+        conversationId: state.project.activeConversationId
+      })
     });
     const result = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(result.error || "验收申请提交失败");
@@ -1166,7 +1237,8 @@ async function submitFeedback(form) {
       credentials: "same-origin",
       body: JSON.stringify({
         kind: String(data.get("kind") || "suggestion"),
-        message
+        message,
+        conversationId: state.project.activeConversationId
       })
     });
     const result = await response.json().catch(() => ({}));
@@ -1181,12 +1253,88 @@ async function submitFeedback(form) {
   }
 }
 
+function resetConversationView() {
+  state.activities = idleActivities(state.project);
+  state.followStream = true;
+  state.executionAutoScroll = true;
+  state.streamingMessageId = "";
+}
+
+async function createConversation() {
+  if (
+    state.sending ||
+    state.uploading ||
+    state.creatingConversation ||
+    state.switchingConversation
+  ) {
+    return;
+  }
+  state.creatingConversation = true;
+  render();
+  try {
+    const response = await fetch("/api/client/conversations", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      credentials: "same-origin",
+      body: "{}"
+    });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(result.error || "新建 AI 对话失败");
+    state.project = result.project;
+    resetConversationView();
+    showToast("已开启全新 AI 对话");
+  } catch (error) {
+    showToast(error instanceof Error ? error.message : "新建 AI 对话失败");
+  } finally {
+    state.creatingConversation = false;
+    render({ scrollToBottom: true });
+    document.querySelector("#client-message")?.focus();
+  }
+}
+
+async function selectConversation(conversationId) {
+  if (
+    !conversationId ||
+    conversationId === state.project?.activeConversationId ||
+    state.sending ||
+    state.uploading ||
+    state.creatingConversation ||
+    state.switchingConversation
+  ) {
+    return;
+  }
+  state.switchingConversation = true;
+  render();
+  try {
+    const response = await fetch("/api/client/conversations/select", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      credentials: "same-origin",
+      body: JSON.stringify({ conversationId })
+    });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(result.error || "切换 AI 对话失败");
+    state.project = result.project;
+    resetConversationView();
+  } catch (error) {
+    showToast(error instanceof Error ? error.message : "切换 AI 对话失败");
+  } finally {
+    state.switchingConversation = false;
+    render({ scrollToBottom: true });
+    document.querySelector("#client-message")?.focus();
+  }
+}
+
 document.addEventListener("click", (event) => {
   const actionNode = event.target.closest("[data-action]");
   if (!actionNode) return;
   const { action } = actionNode.dataset;
   if (action === "reload") loadSession();
   if (action === "logout") logout();
+  if (action === "new-conversation") createConversation();
+  if (action === "select-conversation") {
+    selectConversation(actionNode.dataset.conversationId);
+  }
   if (action === "choose-file") document.querySelector("#client-file-input")?.click();
   if (action === "open-feedback") {
     state.feedbackOpen = true;
@@ -1283,7 +1431,15 @@ document.addEventListener(
 
 loadSession();
 state.refreshTimer = setInterval(() => {
-  if (!document.hidden && !state.sending && !state.uploading && !state.accepting && !state.feedbackOpen) {
+  if (
+    !document.hidden &&
+    !state.sending &&
+    !state.uploading &&
+    !state.accepting &&
+    !state.creatingConversation &&
+    !state.switchingConversation &&
+    !state.feedbackOpen
+  ) {
     const messageInput = document.querySelector("#client-message");
     if (
       messageInput &&
