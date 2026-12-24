@@ -62,6 +62,7 @@ const offlineState = {
   orders: [],
   invoices: [],
   tasks: [],
+  feedback: [],
   cashSeries: [1200, 800, 2400, 1600, 4200, 2800, 3000],
   settings: {
     dailyTarget: 3000,
@@ -93,7 +94,7 @@ const ui = {
   accountModalBusy: false
 };
 
-if (!["office", "orders", "accounts", "services", "finance"].includes(ui.view)) {
+if (!["office", "orders", "accounts", "feedback", "services", "finance"].includes(ui.view)) {
   ui.view = "office";
 }
 
@@ -104,6 +105,7 @@ let adminLoginError = "";
 let adminAccount = null;
 let clientAccounts = [];
 let clientProjects = [];
+let knownOpenFeedbackCount = null;
 
 function icon(name, className = "icon") {
   return `<i data-lucide="${name}" class="${className}" aria-hidden="true"></i>`;
@@ -156,6 +158,7 @@ function normalizeState(raw) {
   next.orders = Array.isArray(raw.orders) ? raw.orders : [];
   next.invoices = Array.isArray(raw.invoices) ? raw.invoices : [];
   next.tasks = Array.isArray(raw.tasks) ? raw.tasks : [];
+  next.feedback = Array.isArray(raw.feedback) ? raw.feedback : [];
   next.cashSeries = Array.isArray(raw.cashSeries) && raw.cashSeries.length === 7 ? raw.cashSeries : offlineState.cashSeries;
   return next;
 }
@@ -289,6 +292,7 @@ async function loginAdmin(form) {
     adminAccount = result.account || { username };
     await loadState();
     await loadClientAccounts();
+    knownOpenFeedbackCount = state ? openFeedback().length : null;
     showToast("管理后台已解锁");
   } catch (error) {
     adminAuthenticated = false;
@@ -454,6 +458,12 @@ function totals() {
   return { cashCollected, receivable, pipeline, estimatedProfit, openTasks, dailyCollected };
 }
 
+function openFeedback() {
+  return state.feedback
+    .filter((item) => item.status !== "resolved")
+    .sort((a, b) => String(b.createdAt || "").localeCompare(String(a.createdAt || "")));
+}
+
 function renderAdmin() {
   return `
     <div class="app-shell">
@@ -475,6 +485,7 @@ function renderSidebar() {
     { id: "office", label: "AI 办公室", icon: "messages-square", badge: stats.openTasks.length },
     { id: "orders", label: "订单管道", icon: "columns-3", badge: state.orders.filter((order) => order.status !== "done").length },
     { id: "accounts", label: "客户账号", icon: "users-round", badge: clientAccounts.length },
+    { id: "feedback", label: "建议与投诉", icon: "message-square-warning", badge: openFeedback().length },
     { id: "services", label: "产品与方案", icon: "package-open" },
     { id: "finance", label: "收入与回款", icon: "badge-dollar-sign", badge: state.invoices.filter((invoice) => invoice.status !== "paid").length }
   ];
@@ -550,6 +561,9 @@ function viewCopy() {
   if (ui.view === "accounts") {
     return { title: "客户账号", subtitle: "集中管理客户登录权限、项目归属与密码重置" };
   }
+  if (ui.view === "feedback") {
+    return { title: "建议与投诉", subtitle: "客户反馈在这里集中处理，新的问题会进入高优先级待办" };
+  }
   if (ui.view === "finance") {
     return { title: "收入与回款", subtitle: "盯住现金流，而不是只盯完成了多少任务" };
   }
@@ -584,6 +598,7 @@ function renderMobileNav() {
     { id: "office", label: "办公室", icon: "messages-square" },
     { id: "orders", label: "订单", icon: "columns-3" },
     { id: "accounts", label: "账号", icon: "users-round" },
+    { id: "feedback", label: "反馈", icon: "message-square-warning" },
     { id: "services", label: "产品", icon: "package-open" },
     { id: "finance", label: "收入", icon: "badge-dollar-sign" }
   ];
@@ -606,6 +621,7 @@ function renderMobileNav() {
 function renderView() {
   if (ui.view === "orders") return renderOrders();
   if (ui.view === "accounts") return renderAdminAccounts();
+  if (ui.view === "feedback") return renderFeedback();
   if (ui.view === "services") return renderServices();
   if (ui.view === "finance") return renderFinance();
   return renderOffice();
@@ -766,6 +782,8 @@ function focusOrder() {
 function renderOpsPanel() {
   const stats = totals();
   const focus = focusOrder();
+  const pendingFeedback = openFeedback();
+  const latestFeedback = pendingFeedback[0];
   const target = Number(state.settings.dailyTarget || 6000);
   const progress = Math.min(100, Math.round((stats.dailyCollected / target) * 100));
   const tasks = state.tasks.slice(0, 5);
@@ -806,6 +824,24 @@ function renderOpsPanel() {
             : `<div class="empty-state">${icon("inbox", "icon-lg")}还没有进行中的订单</div>`
         }
       </section>
+      ${
+        latestFeedback
+          ? `
+            <section class="ops-section feedback-alert-section">
+              <div class="section-title">
+                <h2>客户反馈待处理</h2>
+                <button class="button small ghost" data-action="navigate" data-view="feedback">全部 ${pendingFeedback.length} 条</button>
+              </div>
+              <button class="feedback-alert-card ${latestFeedback.kind === "complaint" ? "complaint" : ""}" data-action="navigate" data-view="feedback">
+                <span>${latestFeedback.kind === "complaint" ? "投诉" : "建议"}</span>
+                <strong>${escapeHtml(latestFeedback.company || "客户项目")}</strong>
+                <p>${escapeHtml(latestFeedback.message || "")}</p>
+                <small>${formatDateTime(latestFeedback.createdAt)}</small>
+              </button>
+            </section>
+          `
+          : ""
+      }
       <section class="ops-section">
         <div class="section-title">
           <h2>今日待办</h2>
@@ -1156,6 +1192,66 @@ async function removeClientAccount(orderId, username) {
   }
 }
 
+function renderFeedback() {
+  const items = [...state.feedback]
+    .filter((item) => item && item.id)
+    .sort((a, b) => {
+      const statusOrder =
+        Number(a.status === "resolved") - Number(b.status === "resolved");
+      if (statusOrder) return statusOrder;
+      return String(b.createdAt || "").localeCompare(String(a.createdAt || ""));
+    });
+  const pending = items.filter((item) => item.status !== "resolved");
+  const complaints = pending.filter((item) => item.kind === "complaint");
+  return `
+    <section class="feedback-admin-page">
+      <div class="feedback-admin-summary">
+        <article>
+          <span>${icon("message-square-warning", "icon-sm")}待处理反馈</span>
+          <strong>${pending.length}</strong>
+          <small>新反馈会同时进入 AI 办公室的高优先级待办</small>
+        </article>
+        <article class="${complaints.length ? "attention" : ""}">
+          <span>${icon("triangle-alert", "icon-sm")}待处理投诉</span>
+          <strong>${complaints.length}</strong>
+          <small>投诉类反馈优先显示，建议尽快给出处理结论</small>
+        </article>
+      </div>
+      <div class="feedback-admin-list">
+        ${
+          items.length
+            ? items
+                .map(
+                  (item) => `
+                    <article class="feedback-admin-card ${item.kind === "complaint" ? "complaint" : ""} ${item.status === "resolved" ? "resolved" : ""}">
+                      <div class="feedback-admin-card-head">
+                        <div>
+                          <span class="feedback-kind">${item.kind === "complaint" ? "投诉" : "建议"}</span>
+                          <strong>${escapeHtml(item.company || "客户项目")}</strong>
+                          <small>${escapeHtml(item.client || "客户")} · ${formatDateTime(item.createdAt)}</small>
+                        </div>
+                        ${
+                          item.status === "resolved"
+                            ? `<button class="button small ghost" data-action="reopen-feedback" data-feedback-id="${item.id}">${icon("rotate-ccw", "icon-sm")}重新打开</button>`
+                            : `<button class="button small primary" data-action="resolve-feedback" data-feedback-id="${item.id}">${icon("check-check", "icon-sm")}标记已处理</button>`
+                        }
+                      </div>
+                      <p>${escapeHtml(item.message || "")}</p>
+                      <div class="feedback-admin-card-foot">
+                        <span>${icon("hash", "icon-sm")}${escapeHtml(item.id)}</span>
+                        <span>${item.status === "resolved" ? `已于 ${formatDateTime(item.resolvedAt)} 处理` : "等待管理员处理"}</span>
+                      </div>
+                    </article>
+                  `
+                )
+                .join("")
+            : `<div class="empty-state feedback-empty">${icon("inbox", "icon-lg")}还没有客户建议或投诉</div>`
+        }
+      </div>
+    </section>
+  `;
+}
+
 function renderOrders() {
   return `
     <div class="view-toolbar">
@@ -1435,7 +1531,7 @@ function renderStore() {
     name: "软件定制方案",
     kicker: "从想法到可用软件",
     description:
-      "不再把想法梳理、单场景工具和业务流程系统拆成三个方向。我们从你的目标出发，先梳理产品方案，再完成页面、流程、权限、数据和验收，做成真正可以使用的软件。",
+      "我们把产品梳理、场景功能和业务流程放在同一个方案里。从你的目标出发，先整理第一版产品方案，再完成页面、流程、权限、数据和验收，做成真正可以使用的软件。",
     deliverables: [
       "需求梳理与第一版产品方案",
       "页面、流程、角色与权限设计",
@@ -1550,7 +1646,7 @@ function renderStore() {
                   <div class="demo-chat-title"><span>AI 产品经理</span><small>只服务当前项目</small></div>
                   <div class="demo-bubble assistant">先确认一下：现在报名主要通过微信群和表格，对吗？</div>
                   <div class="demo-bubble client">是的，名额和时间段经常要重复确认。</div>
-                  <div class="demo-bubble assistant">第一版先做可选时段、剩余名额、报名信息和后台名单。初步预计 1-2 周，具体要看范围确认。</div>
+                  <div class="demo-bubble assistant">第一版先做可选时段、剩余名额、报名信息和后台名单。范围确认后会同步阶段安排。</div>
                   <div class="demo-composer">继续描述需求…<span>发送</span></div>
                 </div>
                 <div class="demo-files">
@@ -2057,7 +2153,13 @@ function openProjectWorkspaceModal({
       ? "客户已申请验收"
       : project.acceptanceStatus === "accepted"
         ? "已人工确认"
-        : "尚未申请";
+        : project.readyForAcceptance
+          ? "已开放验收"
+          : "尚未开放";
+  const progressPercent = Math.max(
+    0,
+    Math.min(100, Math.round(Number(project.progressPercent || 0)))
+  );
   openModal(`
     <div class="modal wide project-modal" role="dialog" aria-modal="true" aria-labelledby="project-modal-title" data-stop-close>
       <div class="modal-head">
@@ -2128,9 +2230,47 @@ function openProjectWorkspaceModal({
         <div class="project-admin-stats">
           <div><span>项目对话</span><strong>${messages.length}</strong></div>
           <div><span>项目附件</span><strong>${files.length}</strong></div>
+          <div><span>当前进度</span><strong>${progressPercent}%</strong></div>
           <div><span>验收状态</span><strong>${escapeHtml(acceptance)}</strong></div>
-          <div><span>AI 边界</span><strong>仅当前项目</strong></div>
         </div>
+
+        <section class="project-delivery-manager">
+          <div class="project-delivery-copy">
+            <span class="project-delivery-icon">${icon("list-checks", "icon-sm")}</span>
+            <div>
+              <strong>阶段验收控制</strong>
+              <p>只有你确认当前阶段成果已经完成，客户端的验收按钮才会开放。</p>
+              <small>${escapeHtml(project.currentStage || "需求与方案梳理")} · AI 不能自行放行验收</small>
+            </div>
+          </div>
+          <div class="project-delivery-side">
+            <div class="admin-project-progress">
+              <span>交付进度</span>
+              <strong>${progressPercent}%</strong>
+              <div><i style="width:${progressPercent}%"></i></div>
+            </div>
+            <div class="project-delivery-actions">
+              ${
+                project.acceptanceStatus === "requested"
+                  ? `<button class="button primary small" data-action="confirm-project-acceptance" data-order-id="${order.id}">${icon("badge-check", "icon-sm")}确认验收完成</button>`
+                  : project.readyForAcceptance
+                    ? `<button class="button ghost small" data-action="withdraw-project-delivery" data-order-id="${order.id}">${icon("pause", "icon-sm")}撤回并继续完善</button>`
+                    : `<button class="button primary small" data-action="open-project-acceptance" data-order-id="${order.id}">${icon("badge-check", "icon-sm")}开放客户验收</button>`
+              }
+            </div>
+          </div>
+        </section>
+
+        <section class="project-deliverable-uploader">
+          <div>
+            <strong>上传阶段成果</strong>
+            <p>上传截图、录屏或交付文件后，会直接出现在客户对话中；图片和视频可内联预览。</p>
+          </div>
+          <form id="project-deliverable-form" data-order-id="${order.id}">
+            <input name="file" type="file" accept=".png,.jpg,.jpeg,.webp,.gif,.mp4,.webm,.mov,.m4v,.ogv,.pdf,.zip" required />
+            <button class="button small primary" type="submit">${icon("upload", "icon-sm")}上传并展示</button>
+          </form>
+        </section>
 
         <div class="project-admin-grid">
           <section class="project-admin-panel project-conversation-panel">
@@ -2234,6 +2374,83 @@ async function submitAdminProjectReply(form) {
   } catch (error) {
     showToast(error instanceof Error ? error.message : "人工消息发送失败");
     if (button) button.disabled = false;
+  }
+}
+
+function readProjectFileAsBase64(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const value = String(reader.result || "");
+      resolve(value.includes(",") ? value.split(",").pop() : value);
+    };
+    reader.onerror = () => reject(reader.error || new Error("读取文件失败"));
+    reader.readAsDataURL(file);
+  });
+}
+
+async function submitProjectDeliverable(form) {
+  const orderId = form.dataset.orderId;
+  const file = form.elements.file?.files?.[0];
+  if (!file) {
+    showToast("请先选择要展示的阶段成果");
+    return;
+  }
+  if (file.size > 20 * 1024 * 1024) {
+    showToast("单个成果文件不能超过 20MB");
+    return;
+  }
+  const button = form.querySelector("button[type=submit]");
+  if (button) button.disabled = true;
+  try {
+    const data = await readProjectFileAsBase64(file);
+    const response = await fetch(
+      `/api/projects/${encodeURIComponent(orderId)}/files`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: file.name,
+          type: file.type || "application/octet-stream",
+          data
+        })
+      }
+    );
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(result.error || "阶段成果上传失败");
+    await openProjectWorkspace(orderId, false);
+    showToast("阶段成果已上传并展示到客户对话");
+  } catch (error) {
+    showToast(error instanceof Error ? error.message : "阶段成果上传失败");
+    if (button) button.disabled = false;
+  }
+}
+
+async function updateProjectDelivery(orderId, action) {
+  const labels = {
+    ready: "已开放客户验收",
+    withdraw: "已关闭验收入口并继续完善",
+    accepted: "已确认验收完成"
+  };
+  try {
+    const response = await fetch(
+      `/api/projects/${encodeURIComponent(orderId)}/delivery`,
+      {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action })
+      }
+    );
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(result.error || "项目阶段更新失败");
+    if (result.order) {
+      const order = state.orders.find((item) => item.id === orderId);
+      if (order) Object.assign(order, result.order);
+    }
+    await openProjectWorkspace(orderId, false);
+    showToast(labels[action] || "项目阶段已更新");
+  } catch (error) {
+    showToast(error instanceof Error ? error.message : "项目阶段更新失败");
   }
 }
 
@@ -2514,6 +2731,20 @@ function toggleTask(taskId) {
   render();
 }
 
+function setFeedbackStatus(feedbackId, status) {
+  const feedback = state.feedback.find((item) => item.id === feedbackId);
+  if (!feedback) return;
+  const resolved = status === "resolved";
+  feedback.status = status;
+  feedback.updatedAt = new Date().toISOString();
+  feedback.resolvedAt = resolved ? feedback.updatedAt : null;
+  const task = state.tasks.find((item) => item.feedbackId === feedbackId);
+  if (task) task.done = resolved;
+  queueSave();
+  render();
+  showToast(resolved ? "反馈已标记为处理完成" : "反馈已重新打开");
+}
+
 function saveSettings(form) {
   const data = new FormData(form);
   state.business.name = String(data.get("name") || "").trim();
@@ -2622,6 +2853,14 @@ function handleClick(event) {
     removeClientAccount(actionNode.dataset.orderId, actionNode.dataset.username);
     return;
   }
+  if (action === "resolve-feedback") {
+    setFeedbackStatus(actionNode.dataset.feedbackId, "resolved");
+    return;
+  }
+  if (action === "reopen-feedback") {
+    setFeedbackStatus(actionNode.dataset.feedbackId, "open");
+    return;
+  }
   if (action === "copy-client-credentials") {
     copyText(
       `客户项目空间登录信息\n地址：${actionNode.dataset.url}\n账号：${actionNode.dataset.username}\n临时密码：${actionNode.dataset.password}\n\n请登录后妥善保管，不要转发给无关人员。`,
@@ -2651,6 +2890,18 @@ function handleClick(event) {
   }
   if (action === "refresh-project") {
     openProjectWorkspace(actionNode.dataset.orderId, false);
+    return;
+  }
+  if (action === "open-project-acceptance") {
+    updateProjectDelivery(actionNode.dataset.orderId, "ready");
+    return;
+  }
+  if (action === "withdraw-project-delivery") {
+    updateProjectDelivery(actionNode.dataset.orderId, "withdraw");
+    return;
+  }
+  if (action === "confirm-project-acceptance") {
+    updateProjectDelivery(actionNode.dataset.orderId, "accepted");
     return;
   }
   if (action === "copy-project-link") {
@@ -2827,6 +3078,11 @@ function handleSubmit(event) {
     submitAdminProjectReply(event.target);
     return;
   }
+  if (event.target.id === "project-deliverable-form") {
+    event.preventDefault();
+    submitProjectDeliverable(event.target);
+    return;
+  }
   if (event.target.id === "project-account-form") {
     event.preventDefault();
     submitProjectAccount(event.target);
@@ -2894,9 +3150,35 @@ async function init() {
     await loadState();
   } else {
     await loadAdminSession();
+    knownOpenFeedbackCount = state ? openFeedback().length : null;
   }
   render();
   requestAnimationFrame(scrollChatToBottom);
+}
+
+async function refreshAdminData() {
+  if (
+    isStoreMode ||
+    !adminAuthenticated ||
+    document.hidden ||
+    overlayRoot.innerHTML.trim() ||
+    document.activeElement?.matches("input, textarea, [contenteditable='true']")
+  ) {
+    return;
+  }
+  const previousCount = knownOpenFeedbackCount;
+  try {
+    await Promise.all([loadState(), loadClientAccounts()]);
+    if (!state || !adminAuthenticated) return;
+    const nextCount = openFeedback().length;
+    knownOpenFeedbackCount = nextCount;
+    if (previousCount !== null && nextCount > previousCount) {
+      showToast("收到新的客户建议或投诉，请及时处理");
+    }
+    render();
+  } catch {
+    // A transient refresh failure should not interrupt the management session.
+  }
 }
 
 app.addEventListener("click", handleClick);
@@ -2911,10 +3193,11 @@ document.addEventListener("drop", handleDrop);
 
 window.addEventListener("hashchange", () => {
   const next = location.hash.replace("#", "");
-  if (["office", "orders", "accounts", "services", "finance"].includes(next)) {
+  if (["office", "orders", "accounts", "feedback", "services", "finance"].includes(next)) {
     ui.view = next;
     render();
   }
 });
 
 init();
+setInterval(refreshAdminData, 10_000);

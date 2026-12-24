@@ -69,11 +69,19 @@ const mediaExtensions = new Set([
   ".heic",
   ".heif"
 ]);
+const videoExtensions = new Set([
+  ".mp4",
+  ".webm",
+  ".mov",
+  ".m4v",
+  ".ogv"
+]);
 const archiveExtensions = new Set([".zip", ".rar", ".7z"]);
 const allowedExtensions = new Set([
   ...textExtensions,
   ...documentExtensions,
   ...mediaExtensions,
+  ...videoExtensions,
   ...archiveExtensions
 ]);
 const maxProjectFileBytes = 20 * 1024 * 1024;
@@ -108,6 +116,75 @@ function createError(message, statusCode = 400) {
   const error = new Error(message);
   error.statusCode = statusCode;
   return error;
+}
+
+function clampProgress(value, fallback) {
+  const numeric = Number(value);
+  if (!Number.isFinite(numeric)) return fallback;
+  return Math.max(0, Math.min(100, Math.round(numeric)));
+}
+
+function migrateProjectWorkflow(project) {
+  let changed = false;
+  const set = (key, value) => {
+    if (project[key] === value) return;
+    project[key] = value;
+    changed = true;
+  };
+
+  const hadReadyFlag = typeof project.readyForAcceptance === "boolean";
+  if (!hadReadyFlag) {
+    project.readyForAcceptance =
+      project.acceptanceStatus === "accepted" || project.status === "done";
+    changed = true;
+  }
+
+  if (
+    !hadReadyFlag &&
+    project.acceptanceStatus === "requested" &&
+    !project.readyForAcceptance
+  ) {
+    set("acceptanceStatus", "open");
+  }
+
+  let deliveryStatus = project.deliveryStatus;
+  if (!["working", "ready", "requested", "accepted"].includes(deliveryStatus)) {
+    deliveryStatus =
+      project.acceptanceStatus === "accepted"
+        ? "accepted"
+        : project.acceptanceStatus === "requested"
+          ? "requested"
+          : project.readyForAcceptance
+            ? "ready"
+            : "working";
+    set("deliveryStatus", deliveryStatus);
+  }
+
+  if (!String(project.currentStage || "").trim()) {
+    set(
+      "currentStage",
+      deliveryStatus === "accepted"
+        ? "项目已完成"
+        : deliveryStatus === "ready" || deliveryStatus === "requested"
+          ? "等待客户验收"
+          : project.status === "active"
+            ? "方案与实现"
+            : "需求与方案梳理"
+    );
+  }
+
+  const fallbackProgress =
+    deliveryStatus === "accepted"
+      ? 100
+      : ["ready", "requested"].includes(deliveryStatus)
+        ? 100
+        : project.status === "active"
+          ? 68
+          : project.status === "quoting"
+            ? 28
+            : 12;
+  set("progressPercent", clampProgress(project.progressPercent, fallbackProgress));
+  return changed;
 }
 
 export function assertProjectId(projectId) {
@@ -179,6 +256,10 @@ export async function createProject({
     brief: order.brief,
     status: initialState,
     acceptanceStatus: "open",
+    deliveryStatus: initialState === "done" ? "ready" : "working",
+    readyForAcceptance: initialState === "done",
+    progressPercent: initialState === "done" ? 100 : 12,
+    currentStage: initialState === "done" ? "等待客户验收" : "需求与方案梳理",
     createdAt: now,
     updatedAt: now,
     messages: [message],
@@ -194,7 +275,9 @@ export async function loadProject(projectsDir, projectId) {
   const filePath = projectPath(projectsDir, safeId, "project.json");
   try {
     const project = JSON.parse(await readFile(filePath, "utf8"));
-    if (migrateProjectBrand(project)) {
+    const brandChanged = migrateProjectBrand(project);
+    const workflowChanged = migrateProjectWorkflow(project);
+    if (brandChanged || workflowChanged) {
       await writeJsonAtomic(filePath, project);
     }
     return project;
@@ -228,6 +311,10 @@ export async function appendProjectMessage(projectsDir, project, message) {
     role: message.role,
     author: String(message.author || "").slice(0, 80),
     text: String(message.text || "").slice(0, 12_000),
+    attachments: (Array.isArray(message.attachments) ? message.attachments : [])
+      .map((fileId) => String(fileId || ""))
+      .filter((fileId) => fileIdPattern.test(fileId))
+      .slice(0, 8),
     createdAt: message.createdAt || new Date().toISOString()
   };
   project.messages ||= [];
@@ -255,7 +342,7 @@ export async function saveProjectFile(projectsDir, project, payload) {
   const originalName = cleanFileName(payload.name);
   const extension = extname(originalName).toLowerCase();
   if (!allowedExtensions.has(extension)) {
-    throw createError("暂不支持这个文件类型，请上传文档、表格、图片、文本或 zip", 400);
+    throw createError("暂不支持这个文件类型，请上传文档、表格、图片、视频、文本或 zip", 400);
   }
 
   const encoded = String(payload.data || "");
@@ -310,6 +397,10 @@ export async function projectsSummary(projectsDir, state) {
       client: order.client,
       status: project.status,
       acceptanceStatus: project.acceptanceStatus,
+      deliveryStatus: project.deliveryStatus,
+      readyForAcceptance: project.readyForAcceptance,
+      progressPercent: project.progressPercent,
+      currentStage: project.currentStage,
       messageCount: project.messages?.length || 0,
       fileCount: project.files?.length || 0,
       updatedAt: project.updatedAt

@@ -11,7 +11,8 @@ import {
   loadProject,
   projectsSummary,
   readProjectFile,
-  saveProject
+  saveProject,
+  saveProjectFile
 } from "./project-store.mjs";
 import {
   deleteClientAccount,
@@ -334,7 +335,9 @@ function workspaceUrl(state) {
 }
 
 function findProjectRoute(pathname) {
-  const match = pathname.match(/^\/api\/projects\/([^/]+)(?:\/(messages|files\/([^/]+)))?$/);
+  const match = pathname.match(
+    /^\/api\/projects\/([^/]+)(?:\/(messages|delivery|files(?:\/([^/]+))?))?$/
+  );
   if (!match) return null;
   return {
     orderId: decodeURIComponent(match[1]),
@@ -343,11 +346,11 @@ function findProjectRoute(pathname) {
   };
 }
 
-async function readJsonBody(request) {
+async function readJsonBody(request, maxLength = 1_500_000) {
   let body = "";
   for await (const chunk of request) {
     body += chunk;
-    if (body.length > 1_500_000) {
+    if (body.length > maxLength) {
       throw new Error("Request body is too large");
     }
   }
@@ -543,6 +546,9 @@ async function listAdminClientAccounts(state) {
         serviceName: project?.serviceName || order?.serviceName || "未关联产品",
         orderStatus: order?.status || project?.status || "unknown",
         acceptanceStatus: project?.acceptanceStatus || "open",
+        deliveryStatus: project?.deliveryStatus || "working",
+        readyForAcceptance: project?.readyForAcceptance === true,
+        progressPercent: Number(project?.progressPercent || 0),
         workspaceUrl: workspaceUrl(state),
         projectExists: Boolean(project)
       };
@@ -870,6 +876,101 @@ const server = createServer(async (request, response) => {
           text
         });
         sendJson(response, 201, { ok: true, message });
+        return;
+      }
+
+      if (projectRoute.resource === "delivery" && request.method === "PATCH") {
+        const payload = await readJsonBody(request);
+        const action = String(payload.action || "").trim();
+
+        if (action === "ready") {
+          project.readyForAcceptance = true;
+          project.deliveryStatus = "ready";
+          project.acceptanceStatus = "open";
+          project.progressPercent = 100;
+          project.currentStage = "阶段成果已提交，等待客户验收";
+          project.status = "active";
+          order.status = "active";
+          await appendProjectMessage(projectsDir, project, {
+            role: "system",
+            author: "所想项目助理",
+            text: "本阶段成果已经提交到项目空间，客户现在可以查看并申请验收。"
+          });
+        } else if (action === "withdraw") {
+          if (project.acceptanceStatus === "requested") {
+            sendJson(response, 409, {
+              error: "客户已经提交验收申请，请先处理本次申请"
+            });
+            return;
+          }
+          project.readyForAcceptance = false;
+          project.deliveryStatus = "working";
+          project.acceptanceStatus = "open";
+          project.progressPercent = Math.min(
+            95,
+            Math.max(0, Number(payload.progressPercent || project.progressPercent || 72))
+          );
+          project.currentStage =
+            String(payload.currentStage || "").trim() || "继续完善阶段成果";
+          project.status = "active";
+          order.status = "active";
+          await appendProjectMessage(projectsDir, project, {
+            role: "system",
+            author: "所想项目助理",
+            text: "平台正在继续完善本阶段成果，验收入口暂时关闭。"
+          });
+        } else if (action === "accepted") {
+          if (
+            project.acceptanceStatus !== "requested" ||
+            project.readyForAcceptance !== true
+          ) {
+            sendJson(response, 409, {
+              error: "客户尚未提交可处理的验收申请"
+            });
+            return;
+          }
+          project.acceptanceStatus = "accepted";
+          project.deliveryStatus = "accepted";
+          project.progressPercent = 100;
+          project.currentStage = "项目已完成";
+          project.status = "done";
+          order.status = "done";
+          await appendProjectMessage(projectsDir, project, {
+            role: "system",
+            author: "所想项目助理",
+            text: "平台已确认本阶段验收完成，项目记录已归档。"
+          });
+        } else {
+          const progress = Number(payload.progressPercent);
+          if (Number.isFinite(progress)) {
+            project.progressPercent = Math.max(
+              0,
+              Math.min(project.readyForAcceptance ? 100 : 95, Math.round(progress))
+            );
+          }
+          if (payload.currentStage) {
+            project.currentStage = String(payload.currentStage).trim().slice(0, 80);
+          }
+          await saveProject(projectsDir, project);
+        }
+
+        await saveState(state);
+        const { token: _token, ...safeProject } = project;
+        sendJson(response, 200, { ok: true, project: safeProject, order });
+        return;
+      }
+
+      if (projectRoute.resource === "files" && request.method === "POST") {
+        const payload = await readJsonBody(request, 30_000_000);
+        const file = await saveProjectFile(projectsDir, project, payload);
+        await appendProjectMessage(projectsDir, project, {
+          role: "assistant",
+          author: "所想项目成果",
+          text: `本阶段成果已经更新：${file.name}`,
+          attachments: [file.id]
+        });
+        const { token: _token, ...safeProject } = project;
+        sendJson(response, 201, { ok: true, file, project: safeProject });
         return;
       }
 

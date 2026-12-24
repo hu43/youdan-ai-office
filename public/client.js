@@ -11,12 +11,17 @@ const state = {
   sending: false,
   uploading: false,
   accepting: false,
+  feedbackOpen: false,
+  feedbackSending: false,
   error: "",
   loginError: "",
   toastTimer: null,
   refreshTimer: null,
   streamingMessageId: "",
-  streamRenderFrame: 0
+  streamRenderFrame: 0,
+  activityRenderFrame: 0,
+  activities: [],
+  followStream: true
 };
 
 const statusLabels = {
@@ -31,9 +36,123 @@ const statusDescriptions = {
   inquiry: "正在梳理业务场景和第一版范围",
   quoting: "正在梳理业务场景和第一版范围",
   active: "项目资料和方案正在项目空间内整理",
-  review: "已收到验收申请，等待平台确认",
+  review: "验收申请已提交，等待平台确认",
   done: "项目已由平台确认完成"
 };
+
+function clampPercent(value) {
+  const numeric = Number(value);
+  if (!Number.isFinite(numeric)) return 0;
+  return Math.max(0, Math.min(100, Math.round(numeric)));
+}
+
+function idleActivities(project) {
+  const progress = clampPercent(project?.progressPercent);
+  return [
+    {
+      id: "context",
+      label: "当前项目上下文已载入",
+      status: "done",
+      detail: "只使用你的需求、对话和项目附件",
+      progress: Math.min(24, Math.max(12, progress))
+    },
+    {
+      id: "current",
+      label: "当前阶段",
+      status: project?.readyForAcceptance ? "done" : "running",
+      detail: project?.currentStage || "需求与方案梳理",
+      progress
+    }
+  ];
+}
+
+function syncIdleActivities() {
+  if (!state.sending) {
+    state.activities = idleActivities(state.project);
+  }
+}
+
+function streamActivities() {
+  return [
+    {
+      id: "context",
+      label: "读取当前项目资料",
+      status: "waiting",
+      detail: "准备载入需求和附件索引",
+      progress: 8
+    },
+    {
+      id: "analysis",
+      label: "梳理目标与使用场景",
+      status: "waiting",
+      detail: "等待开始",
+      progress: 14
+    },
+    {
+      id: "solution",
+      label: "组织第一版产品方案",
+      status: "waiting",
+      detail: "等待开始",
+      progress: 20
+    },
+    {
+      id: "implementation",
+      label: "核对实现边界",
+      status: "waiting",
+      detail: "等待开始",
+      progress: 26
+    },
+    {
+      id: "delivery",
+      label: "整理交付与验收说明",
+      status: "waiting",
+      detail: "验收只由平台人工开放",
+      progress: 32
+    }
+  ];
+}
+
+function upsertActivity(activity) {
+  if (!activity?.id) return;
+  const index = state.activities.findIndex((item) => item.id === activity.id);
+  if (index < 0) {
+    state.activities.push(activity);
+  } else {
+    state.activities[index] = { ...state.activities[index], ...activity };
+  }
+}
+
+function visibleProgress() {
+  if (state.sending && state.activities.length) {
+    return Math.min(
+      94,
+      Math.max(
+        clampPercent(state.project?.progressPercent),
+        ...state.activities.map((item) => clampPercent(item.progress))
+      )
+    );
+  }
+  return clampPercent(state.project?.progressPercent);
+}
+
+function renderActivities() {
+  const activities = state.activities.length
+    ? state.activities
+    : idleActivities(state.project);
+  return activities
+    .map(
+      (activity) => `
+        <div class="ai-activity ${escapeHtml(activity.status || "waiting")}">
+          <span class="activity-state" aria-hidden="true"></span>
+          <div>
+            <strong>${escapeHtml(activity.label || "执行中")}</strong>
+            <p>${escapeHtml(activity.detail || "")}</p>
+          </div>
+        </div>
+      `
+    )
+    .join("");
+}
 
 function icon(name, className = "icon") {
   return `<i data-lucide="${name}" class="${className}" aria-hidden="true"></i>`;
@@ -84,7 +203,7 @@ function showToast(message) {
 }
 
 function isThreadNearBottom(thread) {
-  return thread.scrollHeight - thread.scrollTop - thread.clientHeight < 72;
+  return thread.scrollHeight - thread.scrollTop - thread.clientHeight < 32;
 }
 
 function render(options = {}) {
@@ -185,6 +304,12 @@ function render(options = {}) {
   const project = state.project;
   const status = statusLabels[project.status] || "项目进行中";
   const requested = project.acceptanceStatus === "requested";
+  const accepted = project.acceptanceStatus === "accepted";
+  const canAccept =
+    project.readyForAcceptance === true &&
+    project.acceptanceStatus === "open";
+  const progress = visibleProgress();
+  const currentStage = project.currentStage || "需求与方案梳理";
   const messages = project.messages || [];
   const files = project.files || [];
 
@@ -203,6 +328,7 @@ function render(options = {}) {
         </div>
         <div class="header-actions">
           <a class="button ghost small" href="/?store=1">${icon("store", "icon-sm")}服务介绍</a>
+          <button class="button ghost small" data-action="open-feedback" title="提交产品建议或投诉">${icon("message-square-warning", "icon-sm")}建议与投诉</button>
           <button class="button ghost small icon-only" data-action="reload" title="刷新项目空间">${icon("refresh-cw", "icon-sm")}</button>
           <button class="button ghost small" data-action="logout">${icon("log-out", "icon-sm")}退出</button>
         </div>
@@ -227,7 +353,11 @@ function render(options = {}) {
             <div class="project-steps">
               <div class="project-step complete"><span>01</span><div><strong>说清想法</strong><small>AI 产品经理理解需求</small></div></div>
               <div class="project-step ${["active", "review", "done"].includes(project.status) ? "complete" : ""}"><span>02</span><div><strong>方案实现</strong><small>围绕确认后的目标推进</small></div></div>
-              <div class="project-step ${["review", "done"].includes(project.status) ? "complete" : ""}"><span>03</span><div><strong>项目验收</strong><small>确认结果与下一步</small></div></div>
+              <div class="project-step ${requested || accepted ? "complete" : ""}"><span>03</span><div><strong>项目验收</strong><small>${accepted ? "平台已确认完成" : requested ? "等待平台确认" : canAccept ? "现在可以申请" : "阶段成果完成后开放"}</small></div></div>
+            </div>
+            <div class="rail-progress">
+              <div><span>${escapeHtml(currentStage)}</span><strong>${progress}%</strong></div>
+              <div class="rail-progress-track"><i data-project-progress-fill style="width:${progress}%"></i></div>
             </div>
           </section>
 
@@ -241,7 +371,7 @@ function render(options = {}) {
             <input
               id="client-file-input"
               type="file"
-              accept=".txt,.md,.markdown,.csv,.tsv,.json,.xml,.yaml,.yml,.log,.rtf,.html,.htm,.pdf,.doc,.docx,.docm,.dot,.dotx,.xls,.xlsx,.xlsm,.xlt,.xltx,.ppt,.pptx,.pptm,.pps,.ppsx,.pot,.potx,.vsd,.vsdx,.mpp,.pub,.one,.odt,.ods,.odp,.pages,.numbers,.key,.wps,.et,.dps,.xmind,.eml,.msg,.png,.jpg,.jpeg,.webp,.gif,.bmp,.tif,.tiff,.heic,.heif,.zip,.rar,.7z"
+              accept=".txt,.md,.markdown,.csv,.tsv,.json,.xml,.yaml,.yml,.log,.rtf,.html,.htm,.pdf,.doc,.docx,.docm,.dot,.dotx,.xls,.xlsx,.xlsm,.xlt,.xltx,.ppt,.pptx,.pptm,.pps,.ppsx,.pot,.potx,.vsd,.vsdx,.mpp,.pub,.one,.odt,.ods,.odp,.pages,.numbers,.key,.wps,.et,.dps,.xmind,.eml,.msg,.png,.jpg,.jpeg,.webp,.gif,.bmp,.tif,.tiff,.heic,.heif,.mp4,.webm,.mov,.m4v,.ogv,.zip,.rar,.7z"
               hidden
             />
             <div class="file-list">
@@ -261,24 +391,43 @@ function render(options = {}) {
                         `
                       )
                       .join("")
-                  : `<div class="empty-files">${icon("folder-open", "icon-sm")}可上传 Word、Excel、PPT、PDF、WPS、图片或压缩包，单个文件最多 20MB</div>`
+                  : `<div class="empty-files">${icon("folder-open", "icon-sm")}可上传 Word、Excel、PPT、PDF、WPS、图片、视频或压缩包，单个文件最多 20MB</div>`
               }
             </div>
           </section>
 
           <section class="side-section acceptance-section">
             <div class="side-heading">
-              <div><span>项目验收</span><strong>${requested ? "待确认" : "未申请"}</strong></div>
+              <div><span>项目验收</span><strong>${accepted ? "已完成" : requested ? "待确认" : canAccept ? "可申请" : "进行中"}</strong></div>
               ${icon("badge-check", "icon-sm")}
             </div>
-            <p>当你确认项目结果符合当前阶段目标后，可以在这里提交验收申请。</p>
-            <form id="acceptance-form">
-              <textarea name="note" rows="2" maxlength="1200" placeholder="可补充验收说明" ${requested ? "disabled" : ""}></textarea>
-              <button class="button primary" type="submit" ${requested || state.accepting ? "disabled" : ""}>
-                ${icon(state.accepting ? "loader-circle" : requested ? "check-check" : "clipboard-check", "icon-sm")}
-                ${state.accepting ? "正在提交" : requested ? "验收申请已提交" : "申请验收"}
-              </button>
-            </form>
+            ${
+              accepted
+                ? `<div class="acceptance-state done">${icon("badge-check", "icon-sm")}本阶段验收已完成，感谢你的确认。</div>`
+                : requested
+                  ? `<div class="acceptance-state waiting">${icon("clock-3", "icon-sm")}验收申请已提交，平台正在确认。</div>`
+                  : canAccept
+                    ? `
+                      <p>当前阶段成果已经开放验收。确认结果符合目标后，可以提交验收说明。</p>
+                      <form id="acceptance-form">
+                        <textarea name="note" rows="2" maxlength="1200" placeholder="可补充验收说明"></textarea>
+                        <button class="button primary" type="submit" ${state.accepting ? "disabled" : ""}>
+                          ${icon(state.accepting ? "loader-circle" : "clipboard-check", "icon-sm")}
+                          ${state.accepting ? "正在提交" : "确认并申请验收"}
+                        </button>
+                      </form>
+                    `
+                    : `
+                      <div class="acceptance-locked">
+                        ${icon("lock-keyhole", "icon-sm")}
+                        <div>
+                          <strong>AI 正在实现当前阶段</strong>
+                          <p>阶段成果完成后，验收入口会自动开放。</p>
+                          <div class="acceptance-progress"><i style="width:${progress}%"></i></div>
+                        </div>
+                      </div>
+                    `
+            }
           </section>
         </aside>
 
@@ -297,33 +446,56 @@ function render(options = {}) {
             </div>
           </header>
 
-          <div class="message-thread" id="message-thread" aria-live="polite">
-            <div class="thread-intro">
-              <span>${icon("sparkles", "icon-sm")}</span>
-              <p>直接说你想做什么软件。信息不全也没关系，我会继续追问，并给你初步方案、周期和下一步。</p>
-            </div>
-            ${messages.map(renderMessage).join("")}
-            ${
-              state.sending && !state.streamingMessageId
-                ? `<div class="typing-row"><span class="engineer-avatar small">AI</span><span class="typing-text"><i></i><i></i><i></i>正在整理项目答复</span></div>`
-                : ""
-            }
-          </div>
-
-          <div class="chat-composer">
-            <form id="client-message-form">
-              <textarea id="client-message" name="message" rows="2" maxlength="6000" placeholder="有什么好玩的想法，我都尽可能帮你实现" ${state.sending ? "disabled" : ""}></textarea>
-              <div class="composer-bar">
-                <span>${icon("shield", "icon-sm")}内容只进入你的项目空间 · 支持常见办公文件和图片上传</span>
-                <button class="send-button" type="submit" ${state.sending ? "disabled" : ""}>
-                  ${icon(state.sending ? "loader-circle" : "arrow-up", "icon-sm")}
-                  ${state.sending ? "整理中" : "发送"}
-                </button>
+          <div class="chat-body">
+            <div class="conversation-pane">
+              <div class="message-thread" id="message-thread" aria-live="polite">
+                <div class="thread-intro">
+                  <span>${icon("sparkles", "icon-sm")}</span>
+                  <p>直接说你想做什么软件。信息不全也没关系，我会继续追问，并给你初步方案、周期和下一步。</p>
+                </div>
+                ${messages.map(renderMessage).join("")}
+                ${
+                  state.sending && !state.streamingMessageId
+                    ? `<div class="typing-row"><span class="engineer-avatar small">AI</span><span class="typing-text"><i></i><i></i><i></i>正在整理项目答复</span></div>`
+                    : ""
+                }
               </div>
-            </form>
+
+              <div class="chat-composer">
+                <form id="client-message-form">
+                  <textarea id="client-message" name="message" rows="2" maxlength="6000" placeholder="有什么好玩的想法，我都尽可能帮你实现" ${state.sending ? "disabled" : ""}></textarea>
+                  <div class="composer-bar">
+                    <span>${icon("shield", "icon-sm")}内容只进入你的项目空间 · 支持办公文件、图片和视频上传</span>
+                    <button class="send-button" type="submit" ${state.sending ? "disabled" : ""}>
+                      ${icon(state.sending ? "loader-circle" : "arrow-up", "icon-sm")}
+                      ${state.sending ? "整理中" : "发送"}
+                    </button>
+                  </div>
+                </form>
+              </div>
+            </div>
+
+            <aside class="ai-execution-panel" aria-label="AI 执行状态">
+              <div class="execution-head">
+                <span class="execution-title"><i></i><strong>AI 执行终端</strong></span>
+                <span class="execution-live ${state.sending ? "active" : ""}">${state.sending ? "执行中" : "待命"}</span>
+              </div>
+              <div class="execution-progress">
+                <div>
+                  <span>${state.sending ? "本次回复进度" : "当前项目进度"}</span>
+                  <strong data-project-progress-value>${progress}%</strong>
+                </div>
+                <div class="execution-progress-track"><i data-project-progress-fill style="width:${progress}%"></i></div>
+                <p data-project-stage-label>${escapeHtml(currentStage)}</p>
+              </div>
+              <div class="ai-activity-list" id="ai-activity-list">
+                ${renderActivities()}
+              </div>
+            </aside>
           </div>
         </section>
       </main>
+      ${state.feedbackOpen ? renderFeedbackModal() : ""}
     </div>
   `;
   hydrateIcons();
@@ -339,15 +511,94 @@ function render(options = {}) {
   });
 }
 
+function renderFeedbackModal() {
+  return `
+    <div class="client-feedback-backdrop" data-action="close-feedback">
+      <section class="client-feedback-modal" data-feedback-panel role="dialog" aria-modal="true" aria-labelledby="client-feedback-title">
+        <div class="client-feedback-head">
+          <div>
+            <span>${icon("message-square-warning", "icon-sm")}客户反馈</span>
+            <h2 id="client-feedback-title">建议与投诉</h2>
+            <p>对产品、沟通或项目处理有建议和问题，都可以直接告诉管理员。</p>
+          </div>
+          <button class="icon-button" type="button" data-action="close-feedback" aria-label="关闭">${icon("x", "icon-sm")}</button>
+        </div>
+        <form id="client-feedback-form">
+          <fieldset class="feedback-kind-choice">
+            <legend>反馈类型</legend>
+            <label>
+              <input type="radio" name="kind" value="suggestion" checked />
+              <span>${icon("lightbulb", "icon-sm")}产品建议</span>
+            </label>
+            <label>
+              <input type="radio" name="kind" value="complaint" />
+              <span>${icon("triangle-alert", "icon-sm")}投诉问题</span>
+            </label>
+          </fieldset>
+          <label class="feedback-message-field">
+            <span>具体内容</span>
+            <textarea name="message" rows="5" minlength="4" maxlength="1600" required placeholder="请说明发生了什么、希望我们怎么处理，或你希望增加什么功能。"></textarea>
+          </label>
+          <div class="client-feedback-foot">
+            <span>${icon("shield-check", "icon-sm")}反馈只发送给平台管理员，不会进入公开区域</span>
+            <button class="button primary" type="submit" ${state.feedbackSending ? "disabled" : ""}>
+              ${icon(state.feedbackSending ? "loader-circle" : "send", "icon-sm")}
+              ${state.feedbackSending ? "正在提交" : "提交反馈"}
+            </button>
+          </div>
+        </form>
+      </section>
+    </div>
+  `;
+}
+
 function fileIcon(name) {
   const extension = String(name).split(".").pop()?.toLowerCase();
   if (["png", "jpg", "jpeg", "webp", "gif"].includes(extension)) return "image";
+  if (["mp4", "webm", "mov", "m4v", "ogv"].includes(extension)) return "video";
   if (["xls", "xlsx", "xlsm", "xlt", "xltx", "csv", "tsv", "et", "numbers", "ods"].includes(extension)) return "table-2";
   if (extension === "pdf") return "file-text";
   if (["zip", "rar", "7z"].includes(extension)) return "file-archive";
   if (["doc", "docx", "docm", "dot", "dotx", "odt", "pages", "wps", "rtf"].includes(extension)) return "file-text";
   if (["ppt", "pptx", "pptm", "pps", "ppsx", "pot", "potx", "odp", "key", "dps"].includes(extension)) return "presentation";
   return "file";
+}
+
+function renderMessageAttachments(attachments = []) {
+  if (!attachments.length) return "";
+  return `
+    <div class="message-attachments">
+      ${attachments
+        .map((attachment) => {
+          const inlineUrl = attachment.inlineUrl || attachment.url;
+          const downloadUrl = attachment.url || inlineUrl;
+          if (attachment.kind === "image") {
+            return `
+              <a class="message-media image" href="${escapeHtml(inlineUrl)}" target="_blank" rel="noopener noreferrer">
+                <img src="${escapeHtml(inlineUrl)}" alt="${escapeHtml(attachment.name)}" loading="lazy" />
+                <span>${escapeHtml(attachment.name)}</span>
+              </a>
+            `;
+          }
+          if (attachment.kind === "video") {
+            return `
+              <figure class="message-media video">
+                <video src="${escapeHtml(inlineUrl)}" controls preload="metadata" playsinline></video>
+                <figcaption>${escapeHtml(attachment.name)}</figcaption>
+              </figure>
+            `;
+          }
+          return `
+            <a class="message-file" href="${escapeHtml(downloadUrl)}" download>
+              ${icon(fileIcon(attachment.name), "icon-sm")}
+              <span>${escapeHtml(attachment.name)}</span>
+              ${icon("download", "icon-sm")}
+            </a>
+          `;
+        })
+        .join("")}
+    </div>
+  `;
 }
 
 function renderMessage(message) {
@@ -364,7 +615,7 @@ function renderMessage(message) {
   const isOwner = message.role === "owner";
   const isStreaming = message.id === state.streamingMessageId;
   return `
-    <article class="project-message ${isClient ? "client" : isOwner ? "owner" : "assistant"} ${isStreaming ? "streaming" : ""}">
+    <article class="project-message ${isClient ? "client" : isOwner ? "owner" : "assistant"} ${isStreaming ? "streaming" : ""}" data-message-id="${escapeHtml(message.id)}">
       <span class="message-avatar">${isClient ? "客" : isOwner ? "有" : "AI"}</span>
       <div class="message-content">
         <div class="message-meta">
@@ -372,6 +623,7 @@ function renderMessage(message) {
           <span>${formatDateTime(message.createdAt)}</span>
         </div>
         <div class="message-bubble">${escapeHtml(message.text)}${isStreaming ? `<span class="stream-cursor" aria-label="正在输出"></span>` : ""}</div>
+        ${renderMessageAttachments(message.attachments || [])}
       </div>
     </article>
   `;
@@ -381,8 +633,58 @@ function scheduleStreamRender() {
   if (state.streamRenderFrame) return;
   state.streamRenderFrame = requestAnimationFrame(() => {
     state.streamRenderFrame = 0;
-    render();
+    updateStreamingMessage();
   });
+}
+
+function scheduleActivityRender() {
+  if (state.activityRenderFrame) return;
+  state.activityRenderFrame = requestAnimationFrame(() => {
+    state.activityRenderFrame = 0;
+    updateExecutionPanel();
+  });
+}
+
+function updateStreamingMessage() {
+  if (!state.streamingMessageId) return;
+  const message = state.project?.messages?.find(
+    (item) => item.id === state.streamingMessageId
+  );
+  if (!message) return;
+  const article = Array.from(
+    document.querySelectorAll(".project-message[data-message-id]")
+  ).find((node) => node.dataset.messageId === state.streamingMessageId);
+  const bubble = article?.querySelector(".message-bubble");
+  if (!bubble) return;
+  const thread = document.querySelector("#message-thread");
+  const shouldFollow =
+    state.followStream && thread && isThreadNearBottom(thread);
+  bubble.innerHTML = `${escapeHtml(message.text)}<span class="stream-cursor" aria-label="正在输出"></span>`;
+  if (shouldFollow) {
+    thread.scrollTop = thread.scrollHeight;
+  }
+}
+
+function updateExecutionPanel() {
+  const progress = visibleProgress();
+  document.querySelectorAll("[data-project-progress-fill]").forEach((node) => {
+    node.style.width = `${progress}%`;
+  });
+  document.querySelectorAll("[data-project-progress-value]").forEach((node) => {
+    node.textContent = `${progress}%`;
+  });
+  const stageLabel = document.querySelector("[data-project-stage-label]");
+  if (stageLabel && state.project) {
+    stageLabel.textContent =
+      state.project.currentStage || "需求与方案梳理";
+  }
+  const activityList = document.querySelector("#ai-activity-list");
+  if (activityList) activityList.innerHTML = renderActivities();
+  const live = document.querySelector(".execution-live");
+  if (live) {
+    live.textContent = state.sending ? "执行中" : "待命";
+    live.classList.toggle("active", state.sending);
+  }
 }
 
 async function readStreamedReply(response, streamId) {
@@ -410,6 +712,12 @@ async function readStreamedReply(response, streamId) {
       if (!message) return;
       message.text += String(event.text || "");
       scheduleStreamRender();
+      return;
+    }
+
+    if (event.type === "activity") {
+      upsertActivity(event.activity);
+      scheduleActivityRender();
       return;
     }
 
@@ -467,6 +775,7 @@ async function loadSession(silent = false) {
     }
     if (!response.ok) throw new Error(result.error || "项目空间暂时无法打开");
     state.project = result.project;
+    state.activities = idleActivities(state.project);
     state.account = result.account || null;
     state.aiConnected = Boolean(result.aiConnected);
     state.authenticated = true;
@@ -512,6 +821,7 @@ async function login(form) {
     const result = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(result.error || "账号或密码不正确");
     state.project = result.project;
+    state.activities = idleActivities(state.project);
     state.account = result.account || { username };
     state.aiConnected = Boolean(result.aiConnected);
     state.authenticated = true;
@@ -553,6 +863,8 @@ async function sendMessage(form) {
   }
 
   state.sending = true;
+  state.followStream = true;
+  state.activities = streamActivities();
   const streamId = `stream-${Date.now()}`;
   state.streamingMessageId = streamId;
   state.project.messages.push({
@@ -590,6 +902,7 @@ async function sendMessage(form) {
     } else {
       result = await response.json();
       state.project = result.project;
+      syncIdleActivities();
     }
     if (result.mode === "provider") {
       showToast("AI 产品经理已回复");
@@ -651,6 +964,7 @@ async function uploadFile(file) {
     const result = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(result.error || "附件上传失败");
     state.project = result.project;
+    syncIdleActivities();
     showToast("项目资料已上传");
   } catch (error) {
     showToast(error instanceof Error ? error.message : "附件上传失败");
@@ -661,7 +975,17 @@ async function uploadFile(file) {
 }
 
 async function requestAcceptance(form) {
-  if (state.accepting || state.project.acceptanceStatus === "requested") return;
+  if (state.accepting) return;
+  if (
+    state.project.acceptanceStatus === "requested" ||
+    state.project.acceptanceStatus === "accepted"
+  ) {
+    return;
+  }
+  if (state.project.readyForAcceptance !== true) {
+    showToast("当前阶段成果尚未提交，暂时不能申请验收");
+    return;
+  }
   state.accepting = true;
   render();
   try {
@@ -684,6 +1008,39 @@ async function requestAcceptance(form) {
   }
 }
 
+async function submitFeedback(form) {
+  if (state.feedbackSending) return;
+  const data = new FormData(form);
+  const message = String(data.get("message") || "").trim();
+  if (message.length < 4) {
+    showToast("请再具体说明一下你的建议或问题");
+    form.querySelector("textarea")?.focus();
+    return;
+  }
+  state.feedbackSending = true;
+  render();
+  try {
+    const response = await fetch("/api/client/feedback", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      credentials: "same-origin",
+      body: JSON.stringify({
+        kind: String(data.get("kind") || "suggestion"),
+        message
+      })
+    });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(result.error || "反馈提交失败");
+    state.feedbackOpen = false;
+    showToast("已收到，管理员会第一时间查看并处理");
+  } catch (error) {
+    showToast(error instanceof Error ? error.message : "反馈提交失败");
+  } finally {
+    state.feedbackSending = false;
+    render();
+  }
+}
+
 document.addEventListener("click", (event) => {
   const actionNode = event.target.closest("[data-action]");
   if (!actionNode) return;
@@ -691,6 +1048,21 @@ document.addEventListener("click", (event) => {
   if (action === "reload") loadSession();
   if (action === "logout") logout();
   if (action === "choose-file") document.querySelector("#client-file-input")?.click();
+  if (action === "open-feedback") {
+    state.feedbackOpen = true;
+    render();
+    requestAnimationFrame(() => document.querySelector("#client-feedback-form textarea")?.focus());
+  }
+  if (action === "close-feedback") {
+    if (
+      actionNode.classList.contains("client-feedback-backdrop") &&
+      event.target.closest("[data-feedback-panel]")
+    ) {
+      return;
+    }
+    state.feedbackOpen = false;
+    render();
+  }
 });
 
 document.addEventListener("submit", (event) => {
@@ -706,6 +1078,10 @@ document.addEventListener("submit", (event) => {
     event.preventDefault();
     requestAcceptance(event.target);
   }
+  if (event.target.id === "client-feedback-form") {
+    event.preventDefault();
+    submitFeedback(event.target);
+  }
 });
 
 document.addEventListener("change", (event) => {
@@ -716,15 +1092,40 @@ document.addEventListener("change", (event) => {
 });
 
 document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && state.feedbackOpen) {
+    state.feedbackOpen = false;
+    render();
+    return;
+  }
   if (event.target.id === "client-message" && event.key === "Enter" && !event.shiftKey) {
     event.preventDefault();
     event.target.closest("form")?.requestSubmit();
   }
 });
 
+document.addEventListener(
+  "wheel",
+  (event) => {
+    if (state.sending && event.deltaY < 0 && event.target.closest("#message-thread")) {
+      state.followStream = false;
+    }
+  },
+  { passive: true }
+);
+
+document.addEventListener(
+  "scroll",
+  (event) => {
+    if (state.sending && event.target.id === "message-thread") {
+      state.followStream = isThreadNearBottom(event.target);
+    }
+  },
+  true
+);
+
 loadSession();
 state.refreshTimer = setInterval(() => {
-  if (!document.hidden && !state.sending && !state.uploading && !state.accepting) {
+  if (!document.hidden && !state.sending && !state.uploading && !state.accepting && !state.feedbackOpen) {
     const messageInput = document.querySelector("#client-message");
     if (
       messageInput &&
