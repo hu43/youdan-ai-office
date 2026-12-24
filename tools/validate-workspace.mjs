@@ -31,7 +31,7 @@ if (
   relativeEntry.startsWith(`..${sep}`) ||
   relativeEntry.includes(`..${sep}`)
 ) {
-  throw new Error("原型入口越过了工作区目录");
+  throw new Error("应用入口越过了工作区目录");
 }
 if (info.size < 200) {
   throw new Error("index.html 内容过少");
@@ -52,9 +52,9 @@ if (/\bnew\s+Function\s*\(/i.test(html) || /<script[^>]+src\s*=/i.test(html)) {
 }
 if (
   /\b(?:fetch|XMLHttpRequest|WebSocket|EventSource|sendBeacon)\s*\(/i.test(html) ||
-  /\b(?:localStorage|sessionStorage|document\.cookie)\b/i.test(html)
+  /\b(?:sessionStorage|document\.cookie)\b/i.test(html)
 ) {
-  throw new Error("index.html 不允许网络请求或持久化浏览器存储");
+  throw new Error("index.html 不允许网络请求或访问平台登录态");
 }
 if (
   /<(?:iframe|object|embed|base)\b/i.test(html) ||

@@ -34,8 +34,8 @@ const statusLabels = {
 };
 
 const statusDescriptions = {
-  inquiry: "正在梳理业务场景和第一版范围",
-  quoting: "正在梳理业务场景和第一版范围",
+  inquiry: "正在梳理业务场景和交付范围",
+  quoting: "正在梳理业务场景和交付范围",
   active: "项目资料和方案正在项目空间内整理",
   review: "验收申请已提交，等待平台确认",
   done: "项目已由平台确认完成"
@@ -252,6 +252,18 @@ function formatBytes(value) {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+function customerFacingText(value = "") {
+  const text = String(value || "").trim();
+  if (!text) return "";
+  if (
+    /<!doctype\s+html|<html[\s>]|<style[\s>]|<script[\s>]/i.test(text) ||
+    /```(?:html|css|javascript|js|tsx?|jsx?)?/i.test(text)
+  ) {
+    return "实现结果会直接整理成项目文件发给你，不在对话里展示源码。";
+  }
+  return text.replace(/```[\s\S]*?```/g, "").trim();
+}
+
 function hydrateIcons() {
   if (window.lucide?.createIcons) {
     window.lucide.createIcons({
@@ -444,8 +456,8 @@ function render(options = {}) {
               project.previewUrl
                 ? `
                   <a class="prototype-launch" href="${escapeHtml(project.previewUrl)}" target="_blank" rel="noopener noreferrer">
-                    <span>${icon("monitor-play", "icon-sm")}打开可点击原型</span>
-                    <small>已真实写入并通过本地校验</small>
+                    <span>${icon("monitor-play", "icon-sm")}打开可直接使用版</span>
+                    <small>打开即用，也可在对话或资料区下载保存</small>
                   </a>
                 `
                 : ""
@@ -676,6 +688,28 @@ function renderMessageAttachments(attachments = []) {
               </figure>
             `;
           }
+          if (attachment.canPreview && attachment.previewUrl) {
+            return `
+              <article class="message-delivery">
+                <div class="message-delivery-head">
+                  <span class="message-delivery-icon">${icon("monitor-play", "icon-lg")}</span>
+                  <span class="message-delivery-copy">
+                    <strong>可直接使用版</strong>
+                    <span>${escapeHtml(attachment.name)}</span>
+                    <small>${formatBytes(attachment.size)} · 打开即用，也可下载保存</small>
+                  </span>
+                </div>
+                <div class="message-delivery-actions">
+                  <a class="button primary small" href="${escapeHtml(attachment.previewUrl)}" target="_blank" rel="noopener noreferrer">
+                    ${icon("monitor-play", "icon-sm")}打开使用
+                  </a>
+                  <a class="button ghost small" href="${escapeHtml(downloadUrl)}" download>
+                    ${icon("download", "icon-sm")}下载文件
+                  </a>
+                </div>
+              </article>
+            `;
+          }
           return `
             <a class="message-file" href="${escapeHtml(downloadUrl)}" download>
               ${icon(fileIcon(attachment.name), "icon-sm")}
@@ -710,7 +744,7 @@ function renderMessage(message) {
           <strong>${escapeHtml(message.author || (isClient ? "客户" : "所想 AI 产品经理"))}</strong>
           <span>${formatDateTime(message.createdAt)}</span>
         </div>
-        <div class="message-bubble">${escapeHtml(message.text)}${isStreaming ? `<span class="stream-cursor" aria-label="正在输出"></span>` : ""}</div>
+        <div class="message-bubble">${escapeHtml(customerFacingText(message.text))}${isStreaming ? `<span class="stream-cursor" aria-label="正在输出"></span>` : ""}</div>
         ${renderMessageAttachments(message.attachments || [])}
       </div>
     </article>
@@ -747,7 +781,7 @@ function updateStreamingMessage() {
   const thread = document.querySelector("#message-thread");
   const shouldFollow =
     state.followStream && thread && isThreadNearBottom(thread);
-  bubble.innerHTML = `${escapeHtml(message.text)}<span class="stream-cursor" aria-label="正在输出"></span>`;
+  bubble.innerHTML = `${escapeHtml(customerFacingText(message.text))}<span class="stream-cursor" aria-label="正在输出"></span>`;
   if (shouldFollow) {
     thread.scrollTop = thread.scrollHeight;
   }
