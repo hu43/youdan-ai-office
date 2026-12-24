@@ -11,6 +11,13 @@ import {
   saveProjectFile
 } from "./project-store.mjs";
 import {
+  createProjectExecutionRecorder,
+  publicExecutionEvent,
+  readProjectPrototype,
+  validateProjectWorkspace,
+  writeProjectPrototype
+} from "./project-execution.mjs";
+import {
   authenticateClient,
   clearClientSessionCookieHeader,
   clientSessionCookie,
@@ -337,6 +344,12 @@ function publicProject(project) {
     readyForAcceptance: project.readyForAcceptance === true,
     progressPercent: Math.max(0, Math.min(100, Number(project.progressPercent || 0))),
     currentStage: project.currentStage || "需求与方案梳理",
+    previewUrl: project.preview?.available
+      ? `/api/client/preview?version=${encodeURIComponent(project.preview.version || "")}`
+      : "",
+    executionLog: (project.executionLog || [])
+      .slice(-80)
+      .map((event) => publicExecutionEvent(event)),
     createdAt: project.createdAt,
     updatedAt: project.updatedAt,
     messages: (project.messages || []).slice(-160).map((message) => ({
@@ -424,14 +437,248 @@ async function emitChunkedReply(text, onDelta) {
   }
 }
 
-async function streamScopedAiReply(project, { onDelta, onActivity } = {}) {
+function shouldGeneratePrototype(message) {
+  const value = String(message || "");
+  return (
+    /(?:开始|动手|直接|现在|马上|立刻|继续).{0,10}(?:做|实现|开发|写|完成|落地)/.test(value) ||
+    /(?:帮我|给我|你来做|由你).{0,8}(?:做|实现|开发|写|完成|修改|优化|修复)/.test(value) ||
+    /(?:把|将).{1,80}(?:改成|改为|换成|调整为|新增|增加|删掉|移除)/.test(value)
+  );
+}
+
+function extractHtmlDocument(content) {
+  let value = String(content || "").trim();
+  const fenced = value.match(/```(?:html)?\s*([\s\S]*?)```/i);
+  if (fenced) value = fenced[1].trim();
+  const startMatch = value.match(/<!doctype html|<html[\s>]/i);
+  const start = startMatch?.index ?? -1;
+  const end = value.toLowerCase().lastIndexOf("</html>");
+  if (start >= 0 && end > start) {
+    value = value.slice(start, end + 7).trim();
+  }
+  return value;
+}
+
+async function generateProjectPrototype({
+  project,
+  customerMessage,
+  execution,
+  onActivity
+}) {
+  const apiKey = process.env.OPENAI_API_KEY;
+  const baseUrl = (process.env.OPENAI_BASE_URL || defaultAiBaseUrl).replace(/\/$/, "");
+  const model = process.env.OPENAI_MODEL || defaultAiModel;
+  if (!apiKey) {
+    return { ok: false, reason: "AI 服务暂时不可用" };
+  }
+
+  let activeEvent = null;
+  try {
+    activeEvent = await execution.start({
+      kind: "thought",
+      label: "确认本轮执行方式",
+      detail:
+        "已识别为明确的实现指令。本轮会生成可点击原型、写入项目隔离工作区，并运行本地结构校验。",
+      progress: 56
+    });
+    await execution.finish(activeEvent, {
+      status: "done",
+      detail:
+        "执行范围已确定：只修改当前项目工作区，不访问其他客户资料，不执行客户提供的命令。",
+      progress: 60
+    });
+
+    onActivity?.({
+      id: "implementation",
+      label: "生成可点击原型",
+      status: "running",
+      detail: "正在把已确认的需求转成真实 HTML 文件",
+      progress: 66
+    });
+
+    const history = (project.messages || [])
+      .filter((message) => message.role !== "system")
+      .slice(-16)
+      .map((message) => {
+        const role = ["assistant", "owner"].includes(message.role) ? "助手" : "客户";
+        return `${role}：${String(message.text || "").slice(0, 1800)}`;
+      })
+      .join("\n\n");
+    const prompt = `你是「所想软件」的执行工程师。请根据当前客户项目资料，直接生成一个单文件、可交互的 HTML 第一版产品原型。
+
+要求：
+- 只输出完整 HTML 源码，不要 Markdown 代码块，不要解释。
+- 页面必须真实可点击，使用内联 CSS 和内联 JavaScript。
+- 使用响应式布局，桌面和手机都能正常使用。
+- 不得加载任何外部脚本、样式、字体、图片或接口。
+- 不得使用 eval、内联敏感信息、网络请求、localStorage 或 cookie。
+- 这是当前项目的第一版可点击原型，围绕客户最重要的业务流程实现，不要做营销落地页。
+- 如果资料不足，对缺失字段做合理的本地演示数据，并把核心流程做通。
+
+项目方向：${project.serviceName}
+客户说明：
+${clientSafeBrief(project.brief)}
+
+最近对话：
+${history || "暂无"}
+
+本轮客户指令：
+${String(customerMessage || "").slice(0, 3000)}`;
+
+    activeEvent = await execution.start({
+      kind: "command",
+      label: "调用 AI 生成原型代码",
+      detail: "请求 AI 按当前项目需求生成单文件 HTML",
+      command: `POST /chat/completions  model=${model}  stream=false`,
+      progress: 62
+    });
+    const response = await fetch(`${baseUrl}/chat/completions`, {
+      method: "POST",
+      headers: {
+        Accept: "application/json",
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${apiKey}`
+      },
+      signal: AbortSignal.timeout(120_000),
+      body: JSON.stringify({
+        model,
+        temperature: 0.2,
+        max_tokens: 6000,
+        stream: false,
+        messages: [{ role: "user", content: prompt }]
+      })
+    });
+    if (!response.ok) {
+      const errorText = await response.text();
+      console.error(
+        `Prototype AI provider error ${response.status}: ${errorText.slice(0, 240)}`
+      );
+      await execution.finish(activeEvent, {
+        status: "error",
+        detail: "AI 原型生成服务没有正常返回",
+        output: `HTTP ${response.status}`,
+        progress: 62
+      });
+      return { ok: false, reason: "AI 原型生成失败" };
+    }
+
+    const result = await response.json();
+    const html = extractHtmlDocument(result.choices?.[0]?.message?.content || "");
+    if (html.length < 200) {
+      await execution.finish(activeEvent, {
+        status: "error",
+        detail: "AI 没有返回可校验的 HTML 原型",
+        output: "empty or incomplete prototype",
+        progress: 62
+      });
+      return { ok: false, reason: "原型内容不完整" };
+    }
+    await execution.finish(activeEvent, {
+      status: "done",
+      detail: "AI 已返回完整原型源码",
+      output: `received ${Buffer.byteLength(html)} bytes`,
+      progress: 70
+    });
+
+    activeEvent = await execution.start({
+      kind: "file",
+      label: "写入项目隔离工作区",
+      detail: "只写入当前客户项目自己的 workspace 目录",
+      command: `write data/projects/${project.id}/workspace/index.html`,
+      progress: 74
+    });
+    const written = await writeProjectPrototype(projectsDir, project.id, html);
+    await execution.finish(activeEvent, {
+      status: "done",
+      detail: "原型文件已真实写入",
+      output: `${written.relativePath}  ${written.bytes} bytes`,
+      progress: 80
+    });
+
+    activeEvent = await execution.start({
+      kind: "verify",
+      label: "运行本地结构校验",
+      detail: "检查 HTML 结构、文件大小和外部资源限制",
+      command: `node tools/validate-workspace.mjs ${project.id}/workspace`,
+      progress: 84
+    });
+    const validation = await validateProjectWorkspace({
+      rootDir,
+      projectsDir,
+      projectId: project.id
+    });
+    await execution.finish(activeEvent, {
+      status: "done",
+      detail: "命令执行成功，原型通过结构校验",
+      output: validation.output,
+      progress: 90
+    });
+
+    project.preview = {
+      available: true,
+      version: String(Date.now()),
+      updatedAt: new Date().toISOString()
+    };
+    project.currentStage = "可点击原型已生成，等待确认与继续完善";
+    project.progressPercent = Math.max(Number(project.progressPercent || 0), 82);
+    await saveProject(projectsDir, project);
+    onActivity?.({
+      id: "implementation",
+      label: "可点击原型已生成",
+      status: "done",
+      detail: "代码已写入并通过校验，可在项目空间打开查看",
+      progress: 90
+    });
+    return { ok: true, written, validation };
+  } catch (error) {
+    console.error(error);
+    if (activeEvent) {
+      await execution.finish(activeEvent, {
+        status: "error",
+        detail: "本轮实现中断，未标记为完成",
+        output: "执行异常，详细信息仅管理员可见",
+        progress: 84
+      });
+    }
+    await execution.write({
+      kind: "system",
+      label: "本轮实现未完成",
+      detail: "没有把未通过校验的结果标记为完成，客户可以继续提出修改。",
+      status: "error",
+      progress: 84
+    });
+    onActivity?.({
+      id: "implementation",
+      label: "本轮实现未完成",
+      status: "error",
+      detail: "终端已保留真实失败记录",
+      progress: 84
+    });
+    return { ok: false, reason: "实现中断" };
+  }
+}
+
+async function streamScopedAiReply(
+  project,
+  { onDelta, onActivity, execution, customerMessage } = {}
+) {
   const reportActivity = async (activity, delay = 0) => {
     onActivity?.(activity);
     if (delay > 0) {
       await new Promise((resolve) => setTimeout(resolve, delay));
     }
   };
+  const startExecution = (input) => execution?.start(input);
+  const finishExecution = (event, patch) =>
+    event ? execution.finish(event, patch) : Promise.resolve();
 
+  const contextEvent = await startExecution({
+    kind: "command",
+    label: "读取当前项目上下文",
+    detail: "载入当前客户的需求、对话和附件索引",
+    command: `read data/projects/${project.id}/project.json`,
+    progress: 12
+  });
   await reportActivity({
     id: "context",
     label: "读取当前项目资料",
@@ -449,6 +696,12 @@ async function streamScopedAiReply(project, { onDelta, onActivity } = {}) {
     },
     90
   );
+  await finishExecution(contextEvent, {
+    status: "done",
+    detail: `已读取当前项目 ${project.messages?.length || 0} 条对话和 ${project.files?.length || 0} 个附件索引`,
+    output: "project context loaded",
+    progress: 18
+  });
   await reportActivity({
     id: "analysis",
     label: "梳理目标与使用场景",
@@ -459,6 +712,13 @@ async function streamScopedAiReply(project, { onDelta, onActivity } = {}) {
 
   const apiKey = process.env.OPENAI_API_KEY;
   if (!apiKey) {
+    await execution?.write({
+      kind: "system",
+      label: "检查 AI 服务",
+      detail: "未配置可用的 AI 服务，本轮没有执行代码写入",
+      status: "error",
+      progress: 26
+    });
     await reportActivity({
       id: "provider",
       label: "检查 AI 服务",
@@ -528,6 +788,13 @@ ${fileContext}`;
       content: String(message.text || "").slice(0, 6000)
     }));
 
+  const providerEvent = await startExecution({
+    kind: "command",
+    label: "调用 AI 产品经理",
+    detail: "发送当前项目的受控上下文，并请求流式回复",
+    command: `POST /chat/completions  model=${model}  stream=true`,
+    progress: 30
+  });
   const response = await fetch(`${baseUrl}/chat/completions`, {
     method: "POST",
     headers: {
@@ -547,6 +814,12 @@ ${fileContext}`;
   if (!response.ok) {
     const errorText = await response.text();
     console.error(`Project AI provider error ${response.status}: ${errorText.slice(0, 240)}`);
+    await finishExecution(providerEvent, {
+      status: "error",
+      detail: "AI 服务没有正常响应",
+      output: `HTTP ${response.status}`,
+      progress: 30
+    });
     await reportActivity({
       id: "provider",
       label: "连接 AI 服务",
@@ -557,6 +830,12 @@ ${fileContext}`;
     await emitChunkedReply(maintenanceReply, onDelta);
     return { reply: maintenanceReply, mode: "maintenance" };
   }
+  await finishExecution(providerEvent, {
+    status: "done",
+    detail: "AI 服务已接受请求，开始返回流式内容",
+    output: `HTTP ${response.status}`,
+    progress: 34
+  });
 
   await reportActivity({
     id: "analysis",
@@ -572,6 +851,13 @@ ${fileContext}`;
     detail: "正在拆解页面、流程和功能优先级",
     progress: 52
   });
+  const streamEvent = await startExecution({
+    kind: "command",
+    label: "接收并解析流式响应",
+    detail: "逐段接收 AI 输出，聊天内容不会等待整段生成后才出现",
+    command: "consume text/event-stream",
+    progress: 48
+  });
 
   const contentType = String(response.headers.get("content-type") || "").toLowerCase();
   if (!contentType.includes("text/event-stream")) {
@@ -585,6 +871,15 @@ ${fileContext}`;
       detail: reply === maintenanceReply ? "AI 服务暂时不可用" : "方案摘要已整理",
       progress: reply === maintenanceReply ? 52 : 82
     });
+    await finishExecution(streamEvent, {
+      status: reply === maintenanceReply ? "error" : "done",
+      detail:
+        reply === maintenanceReply
+          ? "AI 没有返回有效内容"
+          : "已接收 JSON 回复并整理为方案摘要",
+      output: `received ${Buffer.byteLength(reply)} bytes`,
+      progress: reply === maintenanceReply ? 48 : 82
+    });
     return { reply, mode: reply === maintenanceReply ? "maintenance" : "provider" };
   }
 
@@ -595,8 +890,6 @@ ${fileContext}`;
   const decoder = new TextDecoder();
   let buffer = "";
   let reply = "";
-  let implementationStarted = false;
-  let deliveryStarted = false;
 
   const processLine = (line) => {
     const cleanLine = line.replace(/\r$/, "").trim();
@@ -621,40 +914,6 @@ ${fileContext}`;
       "";
     if (!delta) return;
     reply += delta;
-    if (!implementationStarted && reply.length >= 260) {
-      implementationStarted = true;
-      onActivity?.({
-        id: "solution",
-        label: "组织第一版产品方案",
-        status: "done",
-        detail: "页面、流程和第一版功能已形成统一方案",
-        progress: 68
-      });
-      onActivity?.({
-        id: "implementation",
-        label: "核对实现边界",
-        status: "running",
-        detail: "检查数据、权限、附件与交付范围",
-        progress: 76
-      });
-    }
-    if (!deliveryStarted && reply.length >= 900) {
-      deliveryStarted = true;
-      onActivity?.({
-        id: "implementation",
-        label: "核对实现边界",
-        status: "done",
-        detail: "已整理当前阶段可执行范围",
-        progress: 84
-      });
-      onActivity?.({
-        id: "delivery",
-        label: "整理交付与验收说明",
-        status: "running",
-        detail: "正在整理下一步和验收前检查项",
-        progress: 90
-      });
-    }
     onDelta(delta);
   };
 
@@ -669,6 +928,12 @@ ${fileContext}`;
   }
   buffer += decoder.decode();
   if (buffer.trim()) processLine(buffer);
+  await finishExecution(streamEvent, {
+    status: reply ? "done" : "error",
+    detail: reply ? "流式响应接收完成" : "流式响应为空",
+    output: `received ${Buffer.byteLength(reply)} bytes`,
+    progress: reply ? 88 : 48
+  });
 
   if (!reply) {
     const fallback = maintenanceReply;
@@ -684,18 +949,11 @@ ${fileContext}`;
   }
 
   await reportActivity({
-    id: "implementation",
-    label: "核对实现边界",
+    id: "solution",
+    label: "生成回复内容",
     status: "done",
-    detail: "已整理当前阶段可执行范围",
+    detail: "AI 产品经理的回复已完整接收",
     progress: 86
-  });
-  await reportActivity({
-    id: "delivery",
-    label: "整理交付与验收说明",
-    status: "done",
-    detail: "已标注下一步；验收仍由平台人工开放",
-    progress: 94
   });
 
   return {
@@ -765,10 +1023,13 @@ async function serveStatic(requestPath, response) {
     const info = await stat(filePath);
     if (!info.isFile()) throw new Error("Not a file");
     const content = await readFile(filePath);
+    const extension = extname(filePath).toLowerCase();
     response.writeHead(200, {
       ...publicHeaders,
-      "Cache-Control": extname(filePath) === ".html" ? "no-cache" : "public, max-age=300",
-      "Content-Type": mimeTypes[extname(filePath).toLowerCase()] || "application/octet-stream"
+      "Cache-Control": [".html", ".js", ".css"].includes(extension)
+        ? "no-cache"
+        : "public, max-age=300",
+      "Content-Type": mimeTypes[extension] || "application/octet-stream"
     });
     response.end(content);
   } catch {
@@ -870,6 +1131,31 @@ const server = createServer(async (request, response) => {
       return;
     }
 
+    if (url.pathname === "/api/client/preview" && request.method === "GET") {
+      const client = await resolveClient(request);
+      if (!client.project.preview?.available) {
+        sendJson(response, 404, { error: "当前还没有可打开的原型" });
+        return;
+      }
+      const html = await readProjectPrototype(projectsDir, client.project.id);
+      if (!html) {
+        sendJson(response, 404, { error: "原型文件不存在，请联系管理员" });
+        return;
+      }
+      response.writeHead(200, {
+        "Cache-Control": "no-store",
+        "Content-Security-Policy":
+          "sandbox allow-scripts allow-forms; default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; connect-src 'none'; frame-src 'none'; child-src 'none'; worker-src 'none'; manifest-src 'none'; base-uri 'none'; form-action 'none'",
+        "Cross-Origin-Opener-Policy": "same-origin",
+        "Cross-Origin-Resource-Policy": "same-origin",
+        "Content-Type": "text/html; charset=utf-8",
+        "Referrer-Policy": "no-referrer",
+        "X-Content-Type-Options": "nosniff"
+      });
+      response.end(html);
+      return;
+    }
+
     if (url.pathname === "/api/client/messages" && request.method === "POST") {
       const client = await resolveClient(request);
       if (isClientRateLimited(`messages:${client.order.id}`)) {
@@ -903,10 +1189,35 @@ const server = createServer(async (request, response) => {
         if (disconnected || response.writableEnded) return;
         response.write(`${JSON.stringify(payload)}\n`);
       };
+      const execution = createProjectExecutionRecorder({
+        projectsDir,
+        project,
+        onEvent: (event) => {
+          sendEvent({ type: "execution", execution: event });
+        }
+      });
 
       sendEvent({ type: "start" });
       try {
+        const wantsPrototype =
+          Boolean(process.env.OPENAI_API_KEY) && shouldGeneratePrototype(message);
+        if (wantsPrototype) {
+          await execution.write({
+            kind: "thought",
+            label: "分析本轮客户指令",
+            detail:
+              "客户已经要求开始实现。本轮不会只回复文字，会继续生成原型文件并校验结果。",
+            progress: 50
+          });
+          project.currentStage = "正在生成可点击原型";
+          project.progressPercent = Math.max(
+            Number(project.progressPercent || 0),
+            58
+          );
+        }
         const ai = await streamScopedAiReply(project, {
+          execution,
+          customerMessage: message,
           onDelta: (text) => {
             sendEvent({ type: "delta", text });
           },
@@ -920,19 +1231,68 @@ const server = createServer(async (request, response) => {
           (extracted.attachments.length
             ? "当前阶段的成果已经在对话中展示。"
             : maintenanceReply);
-        if (ai.mode === "provider") {
+        if (ai.mode === "provider" && !wantsPrototype) {
           project.currentStage = "方案细化与下一步确认";
           project.progressPercent = Math.max(
             Number(project.progressPercent || 0),
             72
           );
         }
+        const replyWriteEvent = await execution.start({
+          kind: "file",
+          label: "保存 AI 回复",
+          detail: "把本轮回复写入当前客户项目记录",
+          command: `append data/projects/${project.id}/project.json#messages`,
+          progress: 91
+        });
         const reply = await appendProjectMessage(projectsDir, project, {
           role: "assistant",
           author: "所想 AI 产品经理",
           text: replyText,
           attachments: extracted.attachments
         });
+        await execution.finish(replyWriteEvent, {
+          status: "done",
+          detail: "AI 回复已写入项目会话",
+          output: `message ${reply.id}`,
+          progress: 92
+        });
+
+        if (wantsPrototype) {
+          const buildResult = await generateProjectPrototype({
+            project,
+            customerMessage: message,
+            execution,
+            onActivity: (activity) => {
+              sendEvent({ type: "activity", activity });
+            }
+          });
+          if (buildResult.ok) {
+            await appendProjectMessage(projectsDir, project, {
+              role: "system",
+              author: "执行终端",
+              text: "第一版可点击原型已经写入项目工作区，并通过本地结构校验。可以在项目资料区打开查看。"
+            });
+            await execution.write({
+              kind: "system",
+              label: "阶段结果已落盘",
+              detail: "原型文件、校验结果和执行记录均已保存到当前项目。",
+              status: "done",
+              progress: 94
+            });
+          } else {
+            project.currentStage = "原型生成未完成，等待继续调整";
+            project.progressPercent = Math.min(
+              88,
+              Math.max(Number(project.progressPercent || 0), 64)
+            );
+            await appendProjectMessage(projectsDir, project, {
+              role: "system",
+              author: "执行终端",
+              text: `本轮实现没有标记为完成：${buildResult.reason || "请继续补充需求后重试"}。执行终端已保留真实记录。`
+            });
+          }
+        }
         sendEvent({
           type: "done",
           reply,
@@ -941,6 +1301,13 @@ const server = createServer(async (request, response) => {
         });
       } catch (error) {
         console.error(error);
+        await execution.write({
+          kind: "system",
+          label: "本轮执行中断",
+          detail: "系统没有把未完成的结果标记为成功。",
+          status: "error",
+          progress: 30
+        });
         sendEvent({
           type: "activity",
           activity: {

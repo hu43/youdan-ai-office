@@ -21,6 +21,7 @@ const state = {
   streamRenderFrame: 0,
   activityRenderFrame: 0,
   activities: [],
+  executionAutoScroll: true,
   followStream: true
 };
 
@@ -90,24 +91,17 @@ function streamActivities() {
     },
     {
       id: "solution",
-      label: "组织第一版产品方案",
+      label: "生成 AI 回复",
       status: "waiting",
       detail: "等待开始",
       progress: 20
     },
     {
-      id: "implementation",
-      label: "核对实现边界",
+      id: "delivery",
+      label: "保存执行结果",
       status: "waiting",
       detail: "等待开始",
       progress: 26
-    },
-    {
-      id: "delivery",
-      label: "整理交付与验收说明",
-      status: "waiting",
-      detail: "验收只由平台人工开放",
-      progress: 32
     }
   ];
 }
@@ -120,6 +114,78 @@ function upsertActivity(activity) {
   } else {
     state.activities[index] = { ...state.activities[index], ...activity };
   }
+}
+
+function upsertExecution(execution) {
+  if (!execution?.id || !state.project) return;
+  state.project.executionLog ||= [];
+  const index = state.project.executionLog.findIndex(
+    (item) => item.id === execution.id
+  );
+  if (index < 0) {
+    state.project.executionLog.push(execution);
+  } else {
+    state.project.executionLog[index] = {
+      ...state.project.executionLog[index],
+      ...execution
+    };
+  }
+  if (state.project.executionLog.length > 120) {
+    state.project.executionLog = state.project.executionLog.slice(-120);
+  }
+}
+
+function executionKindLabel(kind) {
+  return {
+    thought: "思路摘要",
+    command: "命令",
+    file: "文件",
+    verify: "校验",
+    system: "状态"
+  }[kind] || "执行";
+}
+
+function formatExecutionTime(value) {
+  if (!value) return "";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  return new Intl.DateTimeFormat("zh-CN", {
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit"
+  }).format(date);
+}
+
+function renderExecutions() {
+  const events = (state.project?.executionLog || []).slice(-40);
+  if (!events.length) {
+    return `
+      <div class="execution-empty">
+        ${icon("terminal", "icon-sm")}
+        <p>还没有执行记录。发送“开始做”或“继续实现”后，这里会显示真实命令和结果。</p>
+      </div>
+    `;
+  }
+  return events
+    .map(
+      (event) => `
+        <article class="execution-event ${escapeHtml(event.status || "done")}">
+          <div class="execution-event-head">
+            <span class="execution-kind ${escapeHtml(event.kind || "system")}">${escapeHtml(executionKindLabel(event.kind))}</span>
+            <strong>${escapeHtml(event.label || "执行操作")}</strong>
+            <time>${escapeHtml(formatExecutionTime(event.createdAt))}</time>
+          </div>
+          ${event.detail ? `<p>${escapeHtml(event.detail)}</p>` : ""}
+          ${event.command ? `<code><span>$</span> ${escapeHtml(event.command)}</code>` : ""}
+          ${
+            event.output
+              ? `<pre>${escapeHtml(event.output)}</pre>`
+              : ""
+          }
+        </article>
+      `
+    )
+    .join("");
 }
 
 function visibleProgress() {
@@ -374,6 +440,16 @@ function render(options = {}) {
               accept=".txt,.md,.markdown,.csv,.tsv,.json,.xml,.yaml,.yml,.log,.rtf,.html,.htm,.pdf,.doc,.docx,.docm,.dot,.dotx,.xls,.xlsx,.xlsm,.xlt,.xltx,.ppt,.pptx,.pptm,.pps,.ppsx,.pot,.potx,.vsd,.vsdx,.mpp,.pub,.one,.odt,.ods,.odp,.pages,.numbers,.key,.wps,.et,.dps,.xmind,.eml,.msg,.png,.jpg,.jpeg,.webp,.gif,.bmp,.tif,.tiff,.heic,.heif,.mp4,.webm,.mov,.m4v,.ogv,.zip,.rar,.7z"
               hidden
             />
+            ${
+              project.previewUrl
+                ? `
+                  <a class="prototype-launch" href="${escapeHtml(project.previewUrl)}" target="_blank" rel="noopener noreferrer">
+                    <span>${icon("monitor-play", "icon-sm")}打开可点击原型</span>
+                    <small>已真实写入并通过本地校验</small>
+                  </a>
+                `
+                : ""
+            }
             <div class="file-list">
               ${
                 files.length
@@ -491,6 +567,13 @@ function render(options = {}) {
               <div class="ai-activity-list" id="ai-activity-list">
                 ${renderActivities()}
               </div>
+              <div class="execution-log-title">
+                <span>${icon("terminal", "icon-sm")}真实执行记录</span>
+                <small>动作摘要与命令结果</small>
+              </div>
+              <div class="ai-execution-log" id="ai-execution-log" aria-live="polite">
+                ${renderExecutions()}
+              </div>
             </aside>
           </div>
         </section>
@@ -501,13 +584,18 @@ function render(options = {}) {
   hydrateIcons();
   requestAnimationFrame(() => {
     const thread = document.querySelector("#message-thread");
-    if (!thread) return;
-    thread.scrollTop = followThread
-      ? thread.scrollHeight
-      : Math.min(
-          previousScrollTop,
-          Math.max(0, thread.scrollHeight - thread.clientHeight)
-        );
+    if (thread) {
+      thread.scrollTop = followThread
+        ? thread.scrollHeight
+        : Math.min(
+            previousScrollTop,
+            Math.max(0, thread.scrollHeight - thread.clientHeight)
+          );
+    }
+    const executionLog = document.querySelector("#ai-execution-log");
+    if (executionLog && state.executionAutoScroll) {
+      executionLog.scrollTop = executionLog.scrollHeight;
+    }
   });
 }
 
@@ -680,6 +768,14 @@ function updateExecutionPanel() {
   }
   const activityList = document.querySelector("#ai-activity-list");
   if (activityList) activityList.innerHTML = renderActivities();
+  const executionLog = document.querySelector("#ai-execution-log");
+  if (executionLog) {
+    const followExecution =
+      state.executionAutoScroll ||
+      executionLog.scrollHeight - executionLog.scrollTop - executionLog.clientHeight < 36;
+    executionLog.innerHTML = renderExecutions();
+    if (followExecution) executionLog.scrollTop = executionLog.scrollHeight;
+  }
   const live = document.querySelector(".execution-live");
   if (live) {
     live.textContent = state.sending ? "执行中" : "待命";
@@ -721,8 +817,15 @@ async function readStreamedReply(response, streamId) {
       return;
     }
 
+    if (event.type === "execution") {
+      upsertExecution(event.execution);
+      scheduleActivityRender();
+      return;
+    }
+
     if (event.type === "done") {
       state.project = event.project;
+      state.executionAutoScroll = true;
       state.streamingMessageId = "";
       completed = true;
       mode = event.mode || mode;
@@ -776,6 +879,7 @@ async function loadSession(silent = false) {
     if (!response.ok) throw new Error(result.error || "项目空间暂时无法打开");
     state.project = result.project;
     state.activities = idleActivities(state.project);
+    state.executionAutoScroll = true;
     state.account = result.account || null;
     state.aiConnected = Boolean(result.aiConnected);
     state.authenticated = true;
@@ -822,6 +926,7 @@ async function login(form) {
     if (!response.ok) throw new Error(result.error || "账号或密码不正确");
     state.project = result.project;
     state.activities = idleActivities(state.project);
+    state.executionAutoScroll = true;
     state.account = result.account || { username };
     state.aiConnected = Boolean(result.aiConnected);
     state.authenticated = true;
@@ -864,6 +969,7 @@ async function sendMessage(form) {
 
   state.sending = true;
   state.followStream = true;
+  state.executionAutoScroll = true;
   state.activities = streamActivities();
   const streamId = `stream-${Date.now()}`;
   state.streamingMessageId = streamId;
@@ -1119,8 +1225,26 @@ document.addEventListener(
     if (state.sending && event.target.id === "message-thread") {
       state.followStream = isThreadNearBottom(event.target);
     }
+    if (event.target.id === "ai-execution-log") {
+      state.executionAutoScroll =
+        event.target.scrollHeight - event.target.scrollTop - event.target.clientHeight < 36;
+    }
   },
   true
+);
+
+document.addEventListener(
+  "wheel",
+  (event) => {
+    if (event.deltaY >= 0) return;
+    if (event.target.closest("#message-thread")) {
+      state.followStream = false;
+    }
+    if (event.target.closest("#ai-execution-log")) {
+      state.executionAutoScroll = false;
+    }
+  },
+  { capture: true, passive: true }
 );
 
 loadSession();
