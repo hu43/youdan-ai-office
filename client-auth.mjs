@@ -11,6 +11,7 @@ const usernamePattern = /^[a-z0-9][a-z0-9._-]{3,39}$/;
 const passwordMinimumLength = 10;
 const passwordMaximumLength = 128;
 const sessionLifetimeMs = 7 * 24 * 60 * 60 * 1000;
+const previewTokenLifetimeMs = 30 * 60 * 1000;
 
 export const clientSessionCookie = "suoxiang_client_session";
 
@@ -359,6 +360,57 @@ export async function verifyClientSession({ secretPath, value }) {
   try {
     const parsed = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
     if (!parsed.orderId || Number(parsed.expiresAt || 0) <= Date.now()) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+export async function createClientPreviewToken({
+  secretPath,
+  orderId,
+  projectId,
+  version
+}) {
+  const secret = await loadSessionSecret(secretPath);
+  const payload = Buffer.from(
+    JSON.stringify({
+      purpose: "client-preview",
+      orderId,
+      projectId,
+      version: String(version || ""),
+      expiresAt: Date.now() + previewTokenLifetimeMs
+    }),
+    "utf8"
+  ).toString("base64url");
+  const signature = createHmac("sha256", secret)
+    .update(payload)
+    .digest("base64url");
+  return `${payload}.${signature}`;
+}
+
+export async function verifyClientPreviewToken({ secretPath, value }) {
+  const [payload, signature] = String(value || "").split(".");
+  if (!payload || !signature) return null;
+
+  const secret = await loadSessionSecret(secretPath);
+  const expected = createHmac("sha256", secret)
+    .update(payload)
+    .digest("base64url");
+  const left = Buffer.from(signature);
+  const right = Buffer.from(expected);
+  if (left.length !== right.length || !timingSafeEqual(left, right)) return null;
+
+  try {
+    const parsed = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
+    if (
+      parsed.purpose !== "client-preview" ||
+      !parsed.orderId ||
+      !parsed.projectId ||
+      Number(parsed.expiresAt || 0) <= Date.now()
+    ) {
+      return null;
+    }
     return parsed;
   } catch {
     return null;

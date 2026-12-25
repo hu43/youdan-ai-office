@@ -1,11 +1,20 @@
 import { randomBytes, randomUUID } from "node:crypto";
-import { mkdir, readFile, readdir, rename, stat, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  readFile,
+  readdir,
+  rename,
+  stat,
+  unlink,
+  writeFile
+} from "node:fs/promises";
 import { extname, join, resolve, sep } from "node:path";
 
 const projectIdPattern = /^[A-Za-z0-9_-]{1,80}$/;
 const fileIdPattern = /^[a-f0-9]{32}$/;
 const conversationIdPattern = /^conv-[A-Za-z0-9-]{8,100}$/;
 const turnIdPattern = /^turn-[A-Za-z0-9-]{8,100}$/;
+const conversationModes = new Set(["auto", "plan", "build"]);
 
 const textExtensions = new Set([
   ".txt",
@@ -161,7 +170,10 @@ function migrateProjectConversations(project) {
       id,
       title: cleanConversationTitle(item.title),
       createdAt: item.createdAt || project.createdAt || now,
-      updatedAt: item.updatedAt || item.createdAt || project.updatedAt || now
+      updatedAt: item.updatedAt || item.createdAt || project.updatedAt || now,
+      responseMode: conversationModes.has(item.responseMode)
+        ? item.responseMode
+        : "auto"
     });
   }
 
@@ -170,7 +182,8 @@ function migrateProjectConversations(project) {
       id: fallbackId,
       title: "项目初始对话",
       createdAt: project.createdAt || now,
-      updatedAt: project.updatedAt || now
+      updatedAt: project.updatedAt || now,
+      responseMode: "auto"
     });
   }
   if (normalized.length !== existingConversations.length) {
@@ -185,7 +198,8 @@ function migrateProjectConversations(project) {
         source.id !== item.id ||
         source.title !== item.title ||
         source.createdAt !== item.createdAt ||
-        source.updatedAt !== item.updatedAt
+        source.updatedAt !== item.updatedAt ||
+        source.responseMode !== item.responseMode
       );
     })
   ) {
@@ -239,7 +253,8 @@ export function createProjectConversation(project, { title = "新对话" } = {})
     id: newConversationId(),
     title: cleanConversationTitle(title),
     createdAt: now,
-    updatedAt: now
+    updatedAt: now,
+    responseMode: "auto"
   };
   project.conversations.push(conversation);
   project.activeConversationId = conversation.id;
@@ -256,6 +271,50 @@ export function setActiveProjectConversation(project, conversationId) {
   }
   project.activeConversationId = target.id;
   return target;
+}
+
+export function setProjectConversationMode(project, conversationId, mode) {
+  const nextMode = String(mode || "").toLowerCase();
+  if (!conversationModes.has(nextMode)) {
+    throw createError("不支持的对话模式", 400);
+  }
+  const conversation = ensureProjectConversation(project, conversationId);
+  conversation.responseMode = nextMode;
+  return conversation;
+}
+
+export function deleteProjectConversation(project, conversationId) {
+  migrateProjectConversations(project);
+  const targetId = String(conversationId || "");
+  if (!conversationIdPattern.test(targetId)) {
+    throw createError("无效的 AI 对话编号", 400);
+  }
+  const target = project.conversations.find((item) => item.id === targetId);
+  if (!target) throw createError("AI 对话不存在", 404);
+
+  const wasActive = project.activeConversationId === targetId;
+  project.conversations = project.conversations.filter(
+    (item) => item.id !== targetId
+  );
+  project.messages = (project.messages || []).filter(
+    (message) => message.conversationId !== targetId
+  );
+  project.executionLog = (project.executionLog || []).filter(
+    (event) => event.conversationId !== targetId
+  );
+
+  let replacement = null;
+  if (!project.conversations.length) {
+    replacement = createProjectConversation(project, { title: "新对话" });
+  } else if (wasActive) {
+    const nextActive = [...project.conversations].sort(
+      (left, right) =>
+        new Date(right.updatedAt || 0).getTime() -
+        new Date(left.updatedAt || 0).getTime()
+    )[0];
+    project.activeConversationId = nextActive.id;
+  }
+  return { deletedId: targetId, replacement, wasActive };
 }
 
 function clampProgress(value, fallback) {
@@ -285,6 +344,34 @@ function migrateProjectWorkflow(project) {
     !project.readyForAcceptance
   ) {
     set("acceptanceStatus", "open");
+  }
+
+  if (
+    project.preview?.available === true &&
+    project.status === "review" &&
+    project.acceptanceStatus === "open" &&
+    (project.readyForAcceptance !== true || project.deliveryStatus === "working")
+  ) {
+    set("readyForAcceptance", true);
+    set("deliveryStatus", "ready");
+    if (Number(project.progressPercent || 0) < 96) {
+      set("progressPercent", 96);
+    }
+  }
+
+  if (
+    project.preview?.available !== true &&
+    project.acceptanceStatus === "open" &&
+    project.readyForAcceptance === true
+  ) {
+    set("readyForAcceptance", false);
+    set("deliveryStatus", "working");
+    set("status", "active");
+    set("currentStage", "成品文件已移除，等待重新生成");
+    set(
+      "progressPercent",
+      Math.min(68, Math.max(0, Number(project.progressPercent || 0)))
+    );
   }
 
   let deliveryStatus = project.deliveryStatus;
@@ -544,6 +631,51 @@ export async function readProjectFile(projectsDir, project, fileId) {
   const filePath = projectPath(projectsDir, project.id, `files/${file.diskName}`);
   const content = await readFile(filePath);
   return { file, content };
+}
+
+export async function deleteProjectFile(projectsDir, project, fileId) {
+  if (!fileIdPattern.test(String(fileId || ""))) {
+    throw createError("无效的附件编号", 400);
+  }
+  const file = (project.files || []).find((item) => item.id === fileId);
+  if (!file) throw createError("附件不存在", 404);
+
+  project.files = (project.files || []).filter((item) => item.id !== fileId);
+  for (const message of project.messages || []) {
+    if (!Array.isArray(message.attachments) || !message.attachments.length) {
+      continue;
+    }
+    message.attachments = message.attachments.filter(
+      (attachmentId) => attachmentId !== fileId
+    );
+  }
+  const previewRemoved = project.preview?.fileId === fileId;
+  if (previewRemoved) {
+    project.preview = {
+      available: false,
+      conversationId: project.preview?.conversationId || "",
+      updatedAt: new Date().toISOString()
+    };
+    if (project.acceptanceStatus !== "accepted") {
+      project.readyForAcceptance = false;
+      project.deliveryStatus = "working";
+      project.acceptanceStatus = "open";
+      project.status = "active";
+      project.currentStage = "成品文件已移除，等待重新生成";
+      project.progressPercent = Math.min(
+        68,
+        Math.max(0, Number(project.progressPercent || 0))
+      );
+    }
+  }
+  await saveProject(projectsDir, project);
+
+  try {
+    await unlink(projectPath(projectsDir, project.id, `files/${file.diskName}`));
+  } catch (error) {
+    if (error?.code !== "ENOENT") throw error;
+  }
+  return { file, previewRemoved };
 }
 
 export async function projectsSummary(projectsDir, state) {

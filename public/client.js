@@ -13,6 +13,9 @@ const state = {
   accepting: false,
   creatingConversation: false,
   switchingConversation: false,
+  switchingMode: false,
+  deletingConversationId: "",
+  deletingFileId: "",
   feedbackOpen: false,
   feedbackSending: false,
   error: "",
@@ -40,14 +43,113 @@ const statusDescriptions = {
   inquiry: "正在梳理业务场景和交付范围",
   quoting: "正在梳理业务场景和交付范围",
   active: "项目资料和方案正在项目空间内整理",
-  review: "验收申请已提交，等待平台确认",
+  review: "成品已就绪，请打开确认并提交验收",
   done: "项目已由平台确认完成"
+};
+
+function projectStatusDescription(project) {
+  if (project?.acceptanceStatus === "accepted" || project?.status === "done") {
+    return "项目已由平台确认完成";
+  }
+  if (project?.acceptanceStatus === "requested") {
+    return "验收申请已提交，等待平台确认";
+  }
+  if (
+    project?.readyForAcceptance === true &&
+    project?.acceptanceStatus === "open"
+  ) {
+    return "成品已就绪，请打开确认并提交验收";
+  }
+  return statusDescriptions[project?.status] || "项目资料正在整理";
+}
+
+const conversationModeLabels = {
+  auto: "智能判断",
+  plan: "先聊方案",
+  build: "直接开工"
 };
 
 function clampPercent(value) {
   const numeric = Number(value);
   if (!Number.isFinite(numeric)) return 0;
   return Math.max(0, Math.min(100, Math.round(numeric)));
+}
+
+function projectProgressModel(project, progress, busy) {
+  const hasResult =
+    !busy &&
+    Boolean(
+      project?.previewUrl ||
+        project?.readyForAcceptance ||
+        ["review", "done"].includes(project?.status)
+    );
+  const accepted = project?.acceptanceStatus === "accepted";
+  const requested = project?.acceptanceStatus === "requested";
+  const canAccept =
+    project?.readyForAcceptance === true &&
+    project?.acceptanceStatus === "open";
+  const checked = canAccept || requested || accepted;
+  const steps = [
+    {
+      title: "需求确认",
+      detail: "目标、资料和验收方向",
+      done: true,
+      active: false
+    },
+    {
+      title: "AI 实现",
+      detail: hasResult ? "软件文件已生成" : "正在按对话实现",
+      done: hasResult,
+      active: !hasResult
+    },
+    {
+      title: "成品自检",
+      detail: checked ? "结构校验已完成" : hasResult ? "正在检查交付内容" : "等待成品生成",
+      done: checked,
+      active: hasResult && !checked
+    },
+    {
+      title: "验收确认",
+      detail: accepted
+        ? "本阶段已经完成"
+        : requested
+          ? "等待平台确认结果"
+          : canAccept
+            ? "现在可以提交验收"
+            : "交付完成后开放",
+      done: accepted,
+      active: requested || canAccept
+    }
+  ];
+  if (busy && !hasResult) {
+    steps[1].active = true;
+    steps[1].detail = "正在编写和校验软件文件";
+  }
+  const activeIndex = Math.max(
+    0,
+    steps.findIndex((step) => step.active || !step.done)
+  );
+  const currentStep = accepted ? 4 : activeIndex + 1;
+  const nextText = accepted
+    ? "项目已完成，后续还可以继续提出升级需求。"
+    : requested
+      ? "平台正在确认验收结果，请留意后续状态。"
+      : canAccept
+        ? "请打开成品确认，再提交验收说明。"
+        : hasResult
+          ? "平台正在完成交付自检，完成后会开放验收。"
+          : busy
+            ? "AI 正在生成文件并运行结构校验。"
+            : "继续描述想法，或切换为直接开工。";
+  return {
+    steps,
+    currentStep,
+    nextText,
+    summary: busy
+      ? "AI 正在实现当前需求"
+      : project?.currentStage || "需求与方案梳理",
+    progress
+  };
 }
 
 function idleActivities(project) {
@@ -538,11 +640,16 @@ function render(options = {}) {
   const activeConversation = conversations.find(
     (conversation) => conversation.id === project.activeConversationId
   );
+  const activeMode = activeConversation?.responseMode || project.responseMode || "auto";
+  const progressModel = projectProgressModel(project, progress, state.sending);
   const conversationBusy =
     state.sending ||
     state.uploading ||
     state.creatingConversation ||
-    state.switchingConversation;
+    state.switchingConversation ||
+    state.switchingMode ||
+    Boolean(state.deletingConversationId) ||
+    Boolean(state.deletingFileId);
 
   app.innerHTML = `
     <div class="project-app">
@@ -574,7 +681,7 @@ function render(options = {}) {
             <div class="status-line">
               <span class="status-dot"></span>
               <strong>${escapeHtml(status)}</strong>
-              <span>${escapeHtml(statusDescriptions[project.status] || "项目资料正在整理")}</span>
+              <span>${escapeHtml(projectStatusDescription(project))}</span>
             </div>
             <p class="identity-note">你只需要提需求、了解进度和验收，技术实现由平台组织完成。</p>
           </section>
@@ -600,21 +707,34 @@ function render(options = {}) {
               ${conversations
                 .map(
                   (conversation) => `
-                    <button
-                      class="conversation-item ${conversation.id === project.activeConversationId ? "active" : ""}"
-                      type="button"
-                      data-action="select-conversation"
-                      data-conversation-id="${escapeHtml(conversation.id)}"
-                      ${conversationBusy ? "disabled" : ""}
-                      aria-current="${conversation.id === project.activeConversationId ? "true" : "false"}"
-                    >
-                      <span class="conversation-item-icon">${icon("message-square", "icon-sm")}</span>
-                      <span class="conversation-item-copy">
-                        <strong>${escapeHtml(conversation.title || "新对话")}</strong>
-                        <small>${conversation.messageCount ? `${conversation.messageCount} 条消息` : "全新对话"} · ${formatDateTime(conversation.updatedAt)}</small>
-                      </span>
-                      ${conversation.id === project.activeConversationId ? icon("check", "icon-sm") : ""}
-                    </button>
+                    <div class="conversation-row">
+                      <button
+                        class="conversation-item ${conversation.id === project.activeConversationId ? "active" : ""}"
+                        type="button"
+                        data-action="select-conversation"
+                        data-conversation-id="${escapeHtml(conversation.id)}"
+                        ${conversationBusy ? "disabled" : ""}
+                        aria-current="${conversation.id === project.activeConversationId ? "true" : "false"}"
+                      >
+                        <span class="conversation-item-icon">${icon("message-square", "icon-sm")}</span>
+                        <span class="conversation-item-copy">
+                          <strong>${escapeHtml(conversation.title || "新对话")}</strong>
+                          <small>${conversation.messageCount ? `${conversation.messageCount} 条消息` : "全新对话"} · ${formatDateTime(conversation.updatedAt)}</small>
+                        </span>
+                        ${conversation.id === project.activeConversationId ? icon("check", "icon-sm") : ""}
+                      </button>
+                      <button
+                        class="conversation-delete"
+                        type="button"
+                        data-action="delete-conversation"
+                        data-conversation-id="${escapeHtml(conversation.id)}"
+                        title="删除这个 AI 对话"
+                        aria-label="删除对话 ${escapeHtml(conversation.title || "新对话")}"
+                        ${conversationBusy ? "disabled" : ""}
+                      >
+                        ${icon(state.deletingConversationId === conversation.id ? "loader-circle" : "trash-2", "icon-sm")}
+                      </button>
+                    </div>
                   `
                 )
                 .join("")}
@@ -624,14 +744,29 @@ function render(options = {}) {
           <section class="rail-section">
             <div class="rail-title"><span>项目进度</span>${icon("route", "icon-sm")}</div>
             <div class="project-steps">
-              <div class="project-step complete"><span>01</span><div><strong>说清想法</strong><small>AI 产品经理理解需求</small></div></div>
-              <div class="project-step ${["active", "review", "done"].includes(project.status) ? "complete" : ""}"><span>02</span><div><strong>方案实现</strong><small>围绕确认后的目标推进</small></div></div>
-              <div class="project-step ${requested || accepted ? "complete" : ""}"><span>03</span><div><strong>项目验收</strong><small>${accepted ? "平台已确认完成" : requested ? "等待平台确认" : canAccept ? "现在可以申请" : "阶段成果完成后开放"}</small></div></div>
+              ${progressModel.steps
+                .map(
+                  (step, index) => `
+                    <div class="project-step ${step.done ? "complete" : ""} ${step.active ? "active" : ""}">
+                      <span>${step.done ? icon("check", "icon-sm") : String(index + 1).padStart(2, "0")}</span>
+                      <div>
+                        <strong>${escapeHtml(step.title)}</strong>
+                        <small>${escapeHtml(step.detail)}</small>
+                      </div>
+                    </div>
+                  `
+                )
+                .join("")}
+            </div>
+            <div class="project-progress-caption">
+              <span>第 ${progressModel.currentStep} / ${progressModel.steps.length} 步</span>
+              <strong>${escapeHtml(progressModel.summary)}</strong>
             </div>
             <div class="rail-progress">
               <div><span>${escapeHtml(currentStage)}</span><strong>${progress}%</strong></div>
               <div class="rail-progress-track"><i data-project-progress-fill style="width:${progress}%"></i></div>
             </div>
+            <p class="project-next-step">${escapeHtml(progressModel.nextText)}</p>
           </section>
 
           <section class="side-section file-section">
@@ -644,6 +779,7 @@ function render(options = {}) {
             <input
               id="client-file-input"
               type="file"
+              multiple
               accept=".txt,.md,.markdown,.csv,.tsv,.json,.xml,.yaml,.yml,.log,.rtf,.html,.htm,.pdf,.doc,.docx,.docm,.dot,.dotx,.xls,.xlsx,.xlsm,.xlt,.xltx,.ppt,.pptx,.pptm,.pps,.ppsx,.pot,.potx,.vsd,.vsdx,.mpp,.pub,.one,.odt,.ods,.odp,.pages,.numbers,.key,.wps,.et,.dps,.xmind,.eml,.msg,.png,.jpg,.jpeg,.webp,.gif,.bmp,.tif,.tiff,.heic,.heif,.mp4,.webm,.mov,.m4v,.ogv,.zip,.rar,.7z"
               hidden
             />
@@ -663,14 +799,27 @@ function render(options = {}) {
                   ? files
                       .map(
                         (file) => `
-                          <a class="file-row" href="/api/client/files/${file.id}" download>
-                            <span class="file-icon">${icon(fileIcon(file.name), "icon-sm")}</span>
-                            <span class="file-copy">
-                              <strong>${escapeHtml(file.name)}</strong>
-                              <small>${formatBytes(file.size)} · ${formatDateTime(file.createdAt)}</small>
-                            </span>
-                            ${icon("download", "icon-sm")}
-                          </a>
+                          <div class="file-row-wrap">
+                            <a class="file-row" href="/api/client/files/${file.id}" download>
+                              <span class="file-icon">${icon(fileIcon(file.name), "icon-sm")}</span>
+                              <span class="file-copy">
+                                <strong>${escapeHtml(file.name)}</strong>
+                                <small>${formatBytes(file.size)} · ${formatDateTime(file.createdAt)}</small>
+                              </span>
+                              ${icon("download", "icon-sm")}
+                            </a>
+                            <button
+                              class="file-delete"
+                              type="button"
+                              data-action="delete-file"
+                              data-file-id="${escapeHtml(file.id)}"
+                              title="删除项目资料"
+                              aria-label="删除项目资料 ${escapeHtml(file.name)}"
+                              ${conversationBusy ? "disabled" : ""}
+                            >
+                              ${icon(state.deletingFileId === file.id ? "loader-circle" : "trash-2", "icon-sm")}
+                            </button>
+                          </div>
                         `
                       )
                       .join("")
@@ -758,9 +907,33 @@ function render(options = {}) {
 
               <div class="chat-composer">
                 <form id="client-message-form">
+                  <div class="composer-mode-row">
+                    <div class="composer-mode-switch" role="group" aria-label="AI 对话模式">
+                      ${Object.entries(conversationModeLabels)
+                        .map(
+                          ([mode, label]) => `
+                            <button
+                              type="button"
+                              class="${activeMode === mode ? "active" : ""}"
+                              data-action="set-conversation-mode"
+                              data-mode="${escapeHtml(mode)}"
+                              aria-pressed="${activeMode === mode ? "true" : "false"}"
+                              ${conversationBusy ? "disabled" : ""}
+                            >
+                              ${icon(mode === "auto" ? "sparkles" : mode === "plan" ? "messages-square" : "play", "icon-sm")}
+                              ${escapeHtml(label)}
+                            </button>
+                          `
+                        )
+                        .join("")}
+                    </div>
+                    <small class="composer-mode-hint">
+                      ${activeMode === "plan" ? "本轮只梳理方案，不改动文件" : activeMode === "build" ? "本轮直接生成并交付软件文件" : "AI 会按你的需求自动选择方案或开工"}
+                    </small>
+                  </div>
                   <textarea id="client-message" name="message" rows="2" maxlength="6000" placeholder="有什么好玩的想法，我都尽可能帮你实现" ${conversationBusy ? "disabled" : ""}></textarea>
                   <div class="composer-bar">
-                    <span>${icon("shield", "icon-sm")}内容只进入你的项目空间 · 支持办公文件、图片和视频上传</span>
+                    <span>${icon("shield", "icon-sm")}内容只进入你的项目空间 · 可直接粘贴图片或视频</span>
                     <button class="send-button" type="submit" ${conversationBusy ? "disabled" : ""}>
                       ${icon(state.sending ? "loader-circle" : "arrow-up", "icon-sm")}
                       ${state.sending ? "整理中" : "发送"}
@@ -1230,7 +1403,10 @@ async function sendMessage(form) {
     state.sending ||
     state.uploading ||
     state.creatingConversation ||
-    state.switchingConversation
+    state.switchingConversation ||
+    state.switchingMode ||
+    state.deletingConversationId ||
+    state.deletingFileId
   ) {
     return;
   }
@@ -1248,6 +1424,7 @@ async function sendMessage(form) {
   const streamId = `stream-${Date.now()}`;
   state.streamingMessageId = streamId;
   const conversationId = state.project.activeConversationId;
+  const responseMode = state.project.responseMode || "auto";
   state.project.messages.push({
     id: `local-${Date.now()}`,
     conversationId,
@@ -1271,7 +1448,7 @@ async function sendMessage(form) {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       credentials: "same-origin",
-      body: JSON.stringify({ message, conversationId })
+      body: JSON.stringify({ message, conversationId, mode: responseMode })
     });
     if (!response.ok) {
       const result = await response.json().catch(() => ({}));
@@ -1323,43 +1500,99 @@ function readFileAsBase64(file) {
   });
 }
 
-async function uploadFile(file) {
-  if (!file || state.uploading) return;
-  if (state.sending || state.creatingConversation || state.switchingConversation) {
+function uploadDisplayName(file) {
+  const supplied = String(file?.name || "").trim();
+  if (supplied) return supplied;
+  const extensionByType = {
+    "image/png": "png",
+    "image/jpeg": "jpg",
+    "image/webp": "webp",
+    "image/gif": "gif",
+    "image/bmp": "bmp",
+    "image/tiff": "tiff",
+    "image/heic": "heic",
+    "image/heif": "heif",
+    "video/mp4": "mp4",
+    "video/webm": "webm",
+    "video/quicktime": "mov",
+    "video/ogg": "ogv"
+  };
+  const type = String(file?.type || "").toLowerCase();
+  const extension = extensionByType[type] || (type.startsWith("image/") ? "png" : "mp4");
+  const stamp = new Date()
+    .toISOString()
+    .replace(/[-:TZ.]/g, "")
+    .slice(0, 14);
+  return `粘贴${type.startsWith("image/") ? "图片" : "视频"}-${stamp}.${extension}`;
+}
+
+async function uploadFiles(fileList) {
+  const files = Array.from(fileList || []).filter(Boolean).slice(0, 8);
+  if (!files.length || state.uploading) return;
+  if (
+    state.sending ||
+    state.creatingConversation ||
+    state.switchingConversation ||
+    state.switchingMode ||
+    state.deletingConversationId ||
+    state.deletingFileId
+  ) {
     showToast("请等待当前 AI 回复完成后再上传");
     return;
   }
-  if (file.size > 20 * 1024 * 1024) {
+  const oversized = files.find((file) => Number(file.size || 0) > 20 * 1024 * 1024);
+  if (oversized) {
     showToast("单个文件不能超过 20MB");
     return;
   }
 
   state.uploading = true;
   render();
+  let uploaded = 0;
+  let failed = 0;
+  let lastError = "";
   try {
-    const data = await readFileAsBase64(file);
-    const response = await fetch("/api/client/files", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      credentials: "same-origin",
-      body: JSON.stringify({
-        name: file.name,
-        type: file.type || "application/octet-stream",
-        data,
-        conversationId: state.project.activeConversationId
-      })
-    });
-    const result = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(result.error || "附件上传失败");
-    state.project = result.project;
-    syncIdleActivities();
-    showToast("项目资料已上传");
-  } catch (error) {
-    showToast(error instanceof Error ? error.message : "附件上传失败");
+    for (const file of files) {
+      try {
+        const data = await readFileAsBase64(file);
+        const response = await fetch("/api/client/files", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          credentials: "same-origin",
+          body: JSON.stringify({
+            name: uploadDisplayName(file),
+            type: file.type || "application/octet-stream",
+            data,
+            conversationId: state.project.activeConversationId
+          })
+        });
+        const result = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(result.error || "附件上传失败");
+        state.project = result.project;
+        uploaded += 1;
+      } catch (error) {
+        failed += 1;
+        lastError = error instanceof Error ? error.message : "附件上传失败";
+      }
+    }
+    if (uploaded) syncIdleActivities();
+    if (failed) {
+      showToast(
+        uploaded
+          ? `已上传 ${uploaded} 个文件，${failed} 个失败：${lastError}`
+          : lastError
+      );
+    } else {
+      showToast(files.length > 1 ? `已上传 ${uploaded} 个项目资料` : "项目资料已上传");
+    }
   } finally {
     state.uploading = false;
     render();
   }
+}
+
+async function uploadFile(file) {
+  return uploadFiles(file ? [file] : []);
 }
 
 async function requestAcceptance(form) {
@@ -1446,7 +1679,10 @@ async function createConversation() {
     state.sending ||
     state.uploading ||
     state.creatingConversation ||
-    state.switchingConversation
+    state.switchingConversation ||
+    state.switchingMode ||
+    state.deletingConversationId ||
+    state.deletingFileId
   ) {
     return;
   }
@@ -1506,6 +1742,144 @@ async function selectConversation(conversationId) {
   }
 }
 
+async function setConversationMode(mode) {
+  if (!conversationModeLabels[mode] || state.switchingMode) return;
+  const conversation =
+    state.project?.conversations?.find(
+      (item) => item.id === state.project.activeConversationId
+    ) || null;
+  if ((conversation?.responseMode || state.project?.responseMode || "auto") === mode) {
+    return;
+  }
+  if (
+    state.sending ||
+    state.uploading ||
+    state.creatingConversation ||
+    state.switchingConversation ||
+    state.deletingConversationId ||
+    state.deletingFileId
+  ) {
+    showToast("请等待当前操作完成后再切换模式");
+    return;
+  }
+
+  const conversationId = state.project.activeConversationId;
+  const previousMode = state.project.responseMode || "auto";
+  state.switchingMode = true;
+  state.project.responseMode = mode;
+  if (conversation) conversation.responseMode = mode;
+  render();
+  try {
+    const response = await fetch("/api/client/conversations/mode", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      credentials: "same-origin",
+      body: JSON.stringify({ conversationId, mode })
+    });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(result.error || "切换对话模式失败");
+    state.project = result.project;
+    syncIdleActivities();
+    showToast(`当前对话已切换为${conversationModeLabels[mode]}`);
+  } catch (error) {
+    if (state.project) state.project.responseMode = previousMode;
+    showToast(error instanceof Error ? error.message : "切换对话模式失败");
+    await loadSession(true);
+  } finally {
+    state.switchingMode = false;
+    render();
+    document.querySelector("#client-message")?.focus();
+  }
+}
+
+async function deleteConversation(conversationId) {
+  if (
+    !conversationId ||
+    state.sending ||
+    state.uploading ||
+    state.creatingConversation ||
+    state.switchingConversation ||
+    state.switchingMode ||
+    state.deletingConversationId ||
+    state.deletingFileId
+  ) {
+    return;
+  }
+  const conversation = state.project?.conversations?.find(
+    (item) => item.id === conversationId
+  );
+  if (!conversation) return;
+  if (
+    !window.confirm(
+      `删除 AI 对话“${conversation.title || "新对话"}”？该对话中的聊天记录也会一起删除。`
+    )
+  ) {
+    return;
+  }
+
+  state.deletingConversationId = conversationId;
+  render();
+  try {
+    const response = await fetch(
+      `/api/client/conversations/${encodeURIComponent(conversationId)}`,
+      {
+        method: "DELETE",
+        credentials: "same-origin"
+      }
+    );
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(result.error || "删除 AI 对话失败");
+    state.project = result.project;
+    resetConversationView();
+    showToast("AI 对话已删除");
+  } catch (error) {
+    showToast(error instanceof Error ? error.message : "删除 AI 对话失败");
+  } finally {
+    state.deletingConversationId = "";
+    render({ scrollToBottom: true });
+    document.querySelector("#client-message")?.focus();
+  }
+}
+
+async function deleteFile(fileId) {
+  if (
+    !fileId ||
+    state.sending ||
+    state.uploading ||
+    state.creatingConversation ||
+    state.switchingConversation ||
+    state.switchingMode ||
+    state.deletingConversationId ||
+    state.deletingFileId
+  ) {
+    return;
+  }
+  const file = state.project?.files?.find((item) => item.id === fileId);
+  if (!file) return;
+  if (!window.confirm(`删除项目资料“${file.name}”？删除后无法从项目空间恢复。`)) {
+    return;
+  }
+
+  state.deletingFileId = fileId;
+  render();
+  try {
+    const response = await fetch(`/api/client/files/${encodeURIComponent(fileId)}`, {
+      method: "DELETE",
+      credentials: "same-origin"
+    });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(result.error || "删除项目资料失败");
+    state.project = result.project;
+    syncIdleActivities();
+    showToast(result.previewRemoved ? "资料和对应成品预览已删除" : "项目资料已删除");
+  } catch (error) {
+    showToast(error instanceof Error ? error.message : "删除项目资料失败");
+  } finally {
+    state.deletingFileId = "";
+    render();
+  }
+}
+
 document.addEventListener("click", (event) => {
   const actionNode = event.target.closest("[data-action]");
   if (!actionNode) return;
@@ -1531,6 +1905,15 @@ document.addEventListener("click", (event) => {
   if (action === "new-conversation") createConversation();
   if (action === "select-conversation") {
     selectConversation(actionNode.dataset.conversationId);
+  }
+  if (action === "set-conversation-mode") {
+    setConversationMode(actionNode.dataset.mode);
+  }
+  if (action === "delete-conversation") {
+    deleteConversation(actionNode.dataset.conversationId);
+  }
+  if (action === "delete-file") {
+    deleteFile(actionNode.dataset.fileId);
   }
   if (action === "choose-file") document.querySelector("#client-file-input")?.click();
   if (action === "open-feedback") {
@@ -1571,9 +1954,22 @@ document.addEventListener("submit", (event) => {
 
 document.addEventListener("change", (event) => {
   if (event.target.id === "client-file-input") {
-    uploadFile(event.target.files?.[0]);
+    uploadFiles(event.target.files);
     event.target.value = "";
   }
+});
+
+document.addEventListener("paste", (event) => {
+  if (!state.authenticated || !state.project) return;
+  const messageForm = event.target.closest?.("#client-message-form");
+  if (!messageForm) return;
+  const mediaFiles = Array.from(event.clipboardData?.items || [])
+    .filter((item) => item.kind === "file" && /^(image|video)\//i.test(item.type))
+    .map((item) => item.getAsFile())
+    .filter(Boolean);
+  if (!mediaFiles.length) return;
+  event.preventDefault();
+  uploadFiles(mediaFiles);
 });
 
 document.addEventListener("keydown", (event) => {
@@ -1628,6 +2024,9 @@ state.refreshTimer = setInterval(() => {
     !state.accepting &&
     !state.creatingConversation &&
     !state.switchingConversation &&
+    !state.switchingMode &&
+    !state.deletingConversationId &&
+    !state.deletingFileId &&
     !state.feedbackOpen
   ) {
     const messageInput = document.querySelector("#client-message");

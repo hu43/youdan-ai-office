@@ -6,14 +6,18 @@ import { fileURLToPath } from "node:url";
 import {
   appendProjectMessage,
   createProjectConversation,
+  deleteProjectConversation,
+  deleteProjectFile,
   ensureProjectConversation,
   loadProject,
   readProjectFile,
   saveProject,
   saveProjectFile,
-  setActiveProjectConversation
+  setActiveProjectConversation,
+  setProjectConversationMode
 } from "./project-store.mjs";
 import {
+  createProjectPackageArchive,
   createProjectExecutionRecorder,
   ensureProjectWorkspace,
   publicExecutionEvent,
@@ -26,9 +30,11 @@ import {
   clearClientSessionCookieHeader,
   clientSessionCookie,
   clientSessionCookieHeader,
+  createClientPreviewToken,
   createClientSession,
   getClientAccount,
   parseCookies,
+  verifyClientPreviewToken,
   verifyClientSession
 } from "./client-auth.mjs";
 import { loadProviderEnvironment } from "./ai-provider.mjs";
@@ -42,6 +48,10 @@ const statePath = join(dataDir, "state.json");
 const clientAccountsPath = join(dataDir, "client-accounts.json");
 const clientSessionSecretPath = join(dataDir, "client-session.secret");
 const port = Number(process.env.PUBLIC_PORT || 4174);
+const previewOrigin = new URL(
+  process.env.PREVIEW_ORIGIN || `http://127.0.0.1:${port}`
+).origin;
+const previewHost = new URL(previewOrigin).host.toLowerCase();
 const defaultAiBaseUrl = "http://192.168.110.103:3425";
 const defaultAiModel = "deveco/DeepSeek-V4.1-Flash-1017";
 const maintenanceReply = "系统维护中，请联系管理员。";
@@ -379,10 +389,12 @@ function publicProject(project) {
     createdAt: project.createdAt,
     updatedAt: project.updatedAt,
     activeConversationId: activeConversation.id,
+    responseMode: activeConversation.responseMode || "auto",
     conversations: (project.conversations || [])
       .map((conversation) => ({
         id: conversation.id,
         title: conversation.title,
+        responseMode: conversation.responseMode || "auto",
         createdAt: conversation.createdAt,
         updatedAt: conversation.updatedAt,
         messageCount: (project.messages || []).filter(
@@ -480,13 +492,103 @@ async function emitChunkedReply(text, onDelta) {
   }
 }
 
-function shouldGeneratePrototype(message, project = {}) {
+async function readProviderTextStream(response, { onProgress } = {}) {
+  let generated = "";
+  let reasoning = "";
+  const contentType = String(response.headers.get("content-type") || "").toLowerCase();
+  if (!contentType.includes("text/event-stream")) {
+    const result = await response.json();
+    generated = result.choices?.[0]?.message?.content || "";
+    reasoning = result.choices?.[0]?.message?.reasoning_content || "";
+    return { generated, reasoning };
+  }
+
+  if (!response.body) throw new Error("AI 工程师没有返回可读取的代码流");
+  const decoder = new TextDecoder();
+  let buffer = "";
+  const processLine = (line) => {
+    const cleanLine = line.replace(/\r$/, "").trim();
+    if (!cleanLine.startsWith("data:")) return;
+    const payload = cleanLine.slice(5).trim();
+    if (!payload || payload === "[DONE]") return;
+    let data;
+    try {
+      data = JSON.parse(payload);
+    } catch {
+      return;
+    }
+    if (data.error) {
+      throw new Error(data.error.message || "AI 工程师代码生成失败");
+    }
+    reasoning += data.choices?.[0]?.delta?.reasoning_content ?? "";
+    generated +=
+      data.choices?.[0]?.delta?.content ??
+      data.choices?.[0]?.message?.content ??
+      "";
+  };
+
+  for await (const chunk of response.body) {
+    buffer += decoder.decode(chunk, { stream: true });
+    let lineBreak = buffer.indexOf("\n");
+    while (lineBreak >= 0) {
+      processLine(buffer.slice(0, lineBreak));
+      buffer = buffer.slice(lineBreak + 1);
+      lineBreak = buffer.indexOf("\n");
+    }
+    await onProgress?.(Buffer.byteLength(generated));
+  }
+  buffer += decoder.decode();
+  if (buffer.trim()) processLine(buffer);
+  return { generated, reasoning };
+}
+
+function conversationHasBuildIntent(project, conversation) {
+  const conversationId = String(conversation?.id || "");
+  const recentClientMessages = (project?.messages || [])
+    .filter(
+      (message) =>
+        message.role === "client" &&
+        (!conversationId || message.conversationId === conversationId)
+    )
+    .slice(-8)
+    .map((message) => String(message.text || ""))
+    .join("\n");
+  return /(?:开工|开始做|先做着|直接做|做一套|实现出来|开发出来|我要.{0,20}(?:系统|软件|平台|CRM|后台|工具))/i.test(
+    recentClientMessages
+  );
+}
+
+function normalizeConversationMode(value) {
+  const mode = String(value || "").toLowerCase();
+  return ["auto", "plan", "build"].includes(mode) ? mode : "auto";
+}
+
+function shouldGeneratePrototype(
+  message,
+  project = {},
+  conversation = null,
+  responseMode = "auto"
+) {
   const value = String(message || "");
   const readOnlyIntent =
     /(?:只读|仅确认|仅查看|只看|不要修改|别修改|不要改|别改|不要动文件|别动文件|不要写入|别写入|先不要动|先别动|无需修改|不用修改)/i.test(
       value
     );
   if (readOnlyIntent) return false;
+  if (responseMode === "plan") return false;
+  if (responseMode === "build") return true;
+
+  const explicitBuildIntent =
+    /(?:开工|开始做|先做着|先做|做着|动手做|直接做|马上做|现在就做|别再问|不要再问|不用确认|不用再确认|按.{0,20}(?:做|实现|开发|开工)|做一套|照着.{0,40}(?:做|实现|开发)|像.{0,30}(?:一样|这种|这类))/i.test(
+      value
+    ) ||
+    /(?:我要|想要|需要|给我|帮我).{0,24}(?:系统|软件|平台|CRM|后台|工具)/i.test(
+      value
+    ) ||
+    /(?:我要的是|不是我要的|你写的啥|写错了|做错了|理解错了|不是这个|重做|重新做)/i.test(
+      value
+    );
+  if (explicitBuildIntent) return true;
 
   const directImplementation =
     /(?:开始|动手|直接|现在|马上|立刻|继续).{0,10}(?:做|实现|开发|写|完成|落地)/.test(value) ||
@@ -507,6 +609,15 @@ function shouldGeneratePrototype(message, project = {}) {
     );
 
   if (project.preview?.available && changeCue && !consultation) return true;
+  if (
+    conversationHasBuildIntent(project, conversation) &&
+    /(?:你写的啥|不是我要的|做错了|写错了|理解错了|重做|直接做|继续做|照着|像.*一样)/i.test(
+      value
+    ) &&
+    !consultation
+  ) {
+    return true;
+  }
   if (
     project.preview?.available &&
     /(?:更|再|把|将|这个|这一版|页面|成品|爱心|祝福语|按钮|截图|视频).{0,100}(?:改|换|调|加|删|优化|修复|美化|升级)/.test(
@@ -612,6 +723,11 @@ ${String(customerMessage || "").slice(0, 6000)}
 当前 AI 对话：
 ${conversationHistory || "暂无"}
 
+执行判断：
+- 客户说“像销客一样”“做一套像某某的自有系统”时，是要求实现一套同类能力的自有软件，不是采购或开通第三方产品。
+- 客户已经表达“开工、先做着、直接做、按通用版做、你写的啥、重做”时，不再要求截图、字段表或二次确认；直接按当前对话和行业通用能力实现。
+- 如果客户对上一版不满意，以客户最新纠错为准，不要重复上一版的解释或继续写方案文档。
+
 项目背景（仅作辅助，旧背景不能覆盖客户本轮原话）：
 - 项目名称：${project.serviceName || "未命名"}
 - 项目说明：${clientSafeBrief(project.brief)}
@@ -637,7 +753,18 @@ async function generateProjectPrototypeWithCodex({
   onActivity
 }) {
   const conversation = ensureProjectConversation(project, conversationId);
-  const previousHtml = await readProjectPrototype(projectsDir, project.id);
+  const previewConversationId = String(project.preview?.conversationId || "");
+  const previewOwner = (project.messages || []).find((message) =>
+    (message.attachments || []).includes(project.preview?.fileId)
+  );
+  const previewBelongsToConversation =
+    !project.preview?.available ||
+    previewConversationId === conversation.id ||
+    (!previewConversationId &&
+      (!previewOwner || previewOwner.conversationId === conversation.id));
+  const previousHtml = previewBelongsToConversation
+    ? await readProjectPrototype(projectsDir, project.id)
+    : "";
   const workspaceDir = await ensureProjectWorkspace(projectsDir, project.id);
   const prompt = codexImplementationPrompt({
     project,
@@ -755,6 +882,7 @@ async function generateProjectPrototypeWithCodex({
 
   project.preview = {
     available: true,
+    conversationId: conversationId,
     version: String(Date.now()),
     updatedAt: new Date().toISOString()
   };
@@ -856,6 +984,11 @@ ${String(customerMessage || "").slice(0, 4000)}
 当前 AI 对话：
 ${conversationHistory || "暂无"}
 
+实现判断：
+- 客户说“像销客”“像某某系统”时，直接实现一套同类能力的自有 CRM/业务系统；不要解释第三方采购，不要要求客户先提供截图。
+- 客户已经说“开工、先做着、按通用版开工、你写的啥、我要的是软件”时，本轮必须直接生成可用应用，不能用页面清单、字段表、方案文档或确认问题代替交付。
+- 如果客户在纠正上一版，忽略上一版助手的错误解释，以客户最新原话为准重做。
+
 项目背景（仅作参考，可能与本轮需求无关）：
 - 项目名称：${project.serviceName || "未命名"}
 - 项目说明：${clientSafeBrief(project.brief)}
@@ -933,45 +1066,8 @@ ${fileContext}
     let generated = "";
     let reasoning = "";
     let lastReportedBytes = 0;
-    const contentType = String(response.headers.get("content-type") || "").toLowerCase();
-    if (!contentType.includes("text/event-stream")) {
-      const result = await response.json();
-      generated = result.choices?.[0]?.message?.content || "";
-      reasoning = result.choices?.[0]?.message?.reasoning_content || "";
-    } else {
-      if (!response.body) throw new Error("AI 工程师没有返回可读取的代码流");
-      const decoder = new TextDecoder();
-      let buffer = "";
-      const processLine = (line) => {
-        const cleanLine = line.replace(/\r$/, "").trim();
-        if (!cleanLine.startsWith("data:")) return;
-        const payload = cleanLine.slice(5).trim();
-        if (!payload || payload === "[DONE]") return;
-        let data;
-        try {
-          data = JSON.parse(payload);
-        } catch {
-          return;
-        }
-        if (data.error) {
-          throw new Error(data.error.message || "AI 工程师代码生成失败");
-        }
-        reasoning += data.choices?.[0]?.delta?.reasoning_content ?? "";
-        generated +=
-          data.choices?.[0]?.delta?.content ??
-          data.choices?.[0]?.message?.content ??
-          "";
-      };
-
-      for await (const chunk of response.body) {
-        buffer += decoder.decode(chunk, { stream: true });
-        let lineBreak = buffer.indexOf("\n");
-        while (lineBreak >= 0) {
-          processLine(buffer.slice(0, lineBreak));
-          buffer = buffer.slice(lineBreak + 1);
-          lineBreak = buffer.indexOf("\n");
-        }
-        const generatedBytes = Buffer.byteLength(generated);
+    const firstStream = await readProviderTextStream(response, {
+      onProgress: async (generatedBytes) => {
         if (activeEvent && generatedBytes - lastReportedBytes >= 6000) {
           lastReportedBytes = generatedBytes;
           await execution.update(activeEvent, {
@@ -981,9 +1077,9 @@ ${fileContext}
           });
         }
       }
-      buffer += decoder.decode();
-      if (buffer.trim()) processLine(buffer);
-    }
+    });
+    generated = firstStream.generated;
+    reasoning = firstStream.reasoning;
 
     await execution.finish(activeEvent, {
       status: generated ? "done" : "error",
@@ -1000,7 +1096,91 @@ ${fileContext}
       };
     }
 
-    const html = extractHtmlDocument(generated);
+    let html = extractHtmlDocument(generated);
+    if (
+      generated &&
+      (html.length < 500 || !/<html[\s>]/i.test(html) || !/<\/html>/i.test(html))
+    ) {
+      await execution.write({
+        kind: "system",
+        label: "AI 成品被截断，自动补齐",
+        detail: "检测到 HTML 没有闭合，正在用同一网页 AI 工程师重新生成完整版本。",
+        status: "done",
+        progress: 84
+      });
+      activeEvent = await execution.start({
+        kind: "command",
+        label: "重新生成完整成品",
+        detail: "缩短非核心内容，优先保证完整 CRM 主流程和闭合 HTML",
+        command: `POST /chat/completions  model=${model}  stream=true  mode=code-generation-retry`,
+        progress: 85
+      });
+      let lastRetryReportedBytes = 0;
+      const retryResponse = await fetch(`${baseUrl}/chat/completions`, {
+        method: "POST",
+        headers: {
+          Accept: "text/event-stream",
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${apiKey}`
+        },
+        signal: AbortSignal.timeout(600_000),
+        body: JSON.stringify({
+          ...directResponseTemplateOptions,
+          model,
+          temperature: 0.15,
+          stream: true,
+          max_tokens: 16000,
+          messages: [
+            {
+              role: "user",
+              content: `${prompt}
+
+上一轮生成结果在达到输出上限时被截断，不能交付。请重新生成一份体积更紧凑但完整的成品：
+- 优先实现工作台、线索、客户、商机、跟进记录五个核心页面和新增/编辑/搜索/筛选。
+- 减少重复 CSS、长注释、示例大图和非核心模块。
+- 最后一行的最后一段必须是 </html>，没有闭合前不要停止。`
+            }
+          ]
+        })
+      });
+      if (!retryResponse.ok) {
+        await execution.finish(activeEvent, {
+          status: "error",
+          detail: "自动补齐请求没有成功",
+          output: `HTTP ${retryResponse.status}`,
+          progress: 85
+        });
+      } else {
+        const retryStream = await readProviderTextStream(retryResponse, {
+          onProgress: async (generatedBytes) => {
+            if (
+              activeEvent &&
+              generatedBytes - lastRetryReportedBytes >= 6000
+            ) {
+              lastRetryReportedBytes = generatedBytes;
+              await execution.update(activeEvent, {
+                detail: "正在接收重新生成的完整成品",
+                output: `streamed ${generatedBytes} bytes`,
+                progress: Math.min(89, 85 + Math.floor(generatedBytes / 12000))
+              });
+            }
+          }
+        });
+        if (retryStream.generated) {
+          generated = retryStream.generated;
+          reasoning = retryStream.reasoning;
+          html = extractHtmlDocument(generated);
+        }
+        await execution.finish(activeEvent, {
+          status: retryStream.generated ? "done" : "error",
+          detail: retryStream.generated
+            ? "完整成品重新生成完成"
+            : "自动补齐没有返回代码",
+          output: `received ${Buffer.byteLength(retryStream.generated)} bytes`,
+          progress: retryStream.generated ? 90 : 85
+        });
+      }
+    }
     if (
       html.length < 500 ||
       !/<html[\s>]/i.test(html) ||
@@ -1052,6 +1232,7 @@ ${fileContext}
 
     project.preview = {
       available: true,
+      conversationId,
       version: String(Date.now()),
       updatedAt: new Date().toISOString()
     };
@@ -1203,6 +1384,8 @@ async function streamScopedAiReply(
 - 客户是在和你一起做产品，不是在提交一张通用问卷。客户已经说清楚目标时，先正面回应“这个产品会怎么用、第一版长什么样、关键流程是什么”，再补充必要的确认问题；不要用固定模板敷衍，也不要把客户原话丢掉。
 - 客户需求简单时，你直接完成产品梳理：目标、用户、页面、功能、数据结构、权限边界和验收项。
 - 客户需求复杂时，你必须在内部从产品经理、交互/视觉、架构、开发、测试五个角色做联合评审，再输出一份统一、清楚、不互相矛盾的结论。不要向客户展示冗长的角色表演，只呈现评审后的结果。
+- 当客户已经明确说“开工、开始做、先做着、直接做、我要一套某某软件”，或指出上一版做错并要求重做时，不要继续输出方案清单或追问参考资料；平台会进入真实代码生成，你只需简短确认正在实现。
+- 客户说“像某个产品一样”时，默认理解为“做一套同类能力的自有系统”，不是采购对方产品。没有截图或完整字段时，直接采用该类产品的通用最佳实践实现第一版，不得要求客户先提供截图才能开工。
 - 当客户提出一个软件想法时，先针对这个想法给出可执行的第一版产品方案。信息足够时直接给出：
   1. 我理解的目标；
   2. 用户会看到和操作的页面与流程；
@@ -1627,21 +1810,102 @@ const server = createServer(async (request, response) => {
       return;
     }
 
-    if (url.pathname === "/api/client/preview" && request.method === "GET") {
+    if (
+      url.pathname === "/api/client/conversations/mode" &&
+      request.method === "POST"
+    ) {
       const client = await resolveClient(request);
-      if (!client.project.preview?.available) {
-        sendJson(response, 404, { error: "当前还没有可打开的直接使用版" });
+      if (isClientRateLimited(`conversation-mode:${client.order.id}`, 120)) {
+        sendJson(response, 429, { error: "切换模式太频繁，请稍后再试" });
         return;
       }
-      const html = await readProjectPrototype(projectsDir, client.project.id);
+      const payload = await readJsonBody(request);
+      const conversation = setProjectConversationMode(
+        client.project,
+        payload.conversationId,
+        normalizeConversationMode(payload.mode)
+      );
+      await saveProject(projectsDir, client.project);
+      sendJson(response, 200, {
+        ok: true,
+        conversation: {
+          id: conversation.id,
+          responseMode: conversation.responseMode
+        },
+        project: publicProject(client.project)
+      });
+      return;
+    }
+
+    const clientConversationRoute = url.pathname.match(
+      /^\/api\/client\/conversations\/(conv-[A-Za-z0-9-]{8,100})$/
+    );
+    if (clientConversationRoute && request.method === "DELETE") {
+      const client = await resolveClient(request);
+      if (isClientRateLimited(`conversation-delete:${client.order.id}`, 30)) {
+        sendJson(response, 429, { error: "删除对话太频繁，请稍后再试" });
+        return;
+      }
+      const result = deleteProjectConversation(
+        client.project,
+        clientConversationRoute[1]
+      );
+      if (result.replacement) {
+        await appendProjectMessage(projectsDir, client.project, {
+          conversationId: result.replacement.id,
+          role: "system",
+          author: "所想项目助理",
+          text: "这是一个全新的 AI 对话。直接说说你想做什么。"
+        });
+      } else {
+        await saveProject(projectsDir, client.project);
+      }
+      sendJson(response, 200, {
+        ok: true,
+        deletedId: result.deletedId,
+        project: publicProject(client.project)
+      });
+      return;
+    }
+
+    if (url.pathname === "/preview" && request.method === "GET") {
+      const requestHost = String(request.headers.host || "").toLowerCase();
+      if (requestHost !== previewHost) {
+        sendJson(response, 404, { error: "预览页面不存在" });
+        return;
+      }
+
+      const previewToken = await verifyClientPreviewToken({
+        secretPath: clientSessionSecretPath,
+        value: url.searchParams.get("token")
+      });
+      if (!previewToken) {
+        sendJson(response, 401, { error: "预览链接已失效，请回到项目空间重新打开" });
+        return;
+      }
+
+      const project = await loadProject(projectsDir, previewToken.projectId);
+      if (
+        !project ||
+        project.orderId !== previewToken.orderId ||
+        project.id !== previewToken.projectId ||
+        !project.preview?.available ||
+        String(project.preview.version || "") !== previewToken.version
+      ) {
+        sendJson(response, 404, { error: "当前没有可打开的直接使用版" });
+        return;
+      }
+
+      const html = await readProjectPrototype(projectsDir, project.id);
       if (!html) {
         sendJson(response, 404, { error: "应用文件不存在，请联系管理员" });
         return;
       }
+
       response.writeHead(200, {
         "Cache-Control": "no-store",
         "Content-Security-Policy":
-          "sandbox allow-scripts allow-forms; default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; connect-src 'none'; frame-src 'none'; child-src 'none'; worker-src 'none'; manifest-src 'none'; base-uri 'none'; form-action 'none'",
+          "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; connect-src 'none'; frame-src 'none'; child-src 'none'; worker-src 'none'; manifest-src 'none'; base-uri 'none'; form-action 'none'",
         "Cross-Origin-Opener-Policy": "same-origin",
         "Cross-Origin-Resource-Policy": "same-origin",
         "Content-Type": "text/html; charset=utf-8",
@@ -1649,6 +1913,28 @@ const server = createServer(async (request, response) => {
         "X-Content-Type-Options": "nosniff"
       });
       response.end(html);
+      return;
+    }
+
+    if (url.pathname === "/api/client/preview" && request.method === "GET") {
+      const client = await resolveClient(request);
+      if (!client.project.preview?.available) {
+        sendJson(response, 404, { error: "当前还没有可打开的直接使用版" });
+        return;
+      }
+      const token = await createClientPreviewToken({
+        secretPath: clientSessionSecretPath,
+        orderId: client.project.orderId,
+        projectId: client.project.id,
+        version: client.project.preview.version
+      });
+      const target = new URL("/preview", previewOrigin);
+      target.searchParams.set("token", token);
+      response.writeHead(302, {
+        ...publicHeaders,
+        Location: target.toString()
+      });
+      response.end();
       return;
     }
 
@@ -1670,6 +1956,10 @@ const server = createServer(async (request, response) => {
         project,
         payload.conversationId
       );
+      const responseMode = normalizeConversationMode(
+        payload.mode || conversation.responseMode
+      );
+      conversation.responseMode = responseMode;
       await appendProjectMessage(projectsDir, project, {
         conversationId: conversation.id,
         turnId,
@@ -1704,20 +1994,42 @@ const server = createServer(async (request, response) => {
 
       sendEvent({ type: "start", turnId });
       try {
-        const wantsPrototype = shouldGeneratePrototype(message, project);
+        const wantsPrototype = shouldGeneratePrototype(
+          message,
+          project,
+          ensureProjectConversation(project, conversation.id),
+          responseMode
+        );
         if (wantsPrototype) {
           await execution.write({
             kind: "thought",
             label: "分析本轮客户指令",
             detail:
-              "客户已经要求开始实现。本轮不会只回复文字，会生成可直接使用的应用文件并校验结果。",
+              responseMode === "build"
+                ? "当前对话已切换为直接开工模式。本轮会生成完整软件包并校验结果。"
+                : "智能判断本轮需要直接实现。本轮不会只回复文字，会生成完整软件包并校验结果。",
             progress: 50
           });
-          project.currentStage = "正在生成可直接使用版";
+          project.readyForAcceptance = false;
+          project.deliveryStatus = "working";
+          project.acceptanceStatus = "open";
+          project.status = "active";
+          project.currentStage = "正在生成软件成品与完整软件包";
           project.progressPercent = Math.max(
             Number(project.progressPercent || 0),
             58
           );
+          await saveProject(projectsDir, project);
+        } else {
+          await execution.write({
+            kind: "thought",
+            label: "确定本轮对话模式",
+            detail:
+              responseMode === "plan"
+                ? "当前对话处于先聊方案模式，本轮只梳理目标和实现路径。"
+                : "智能判断本轮属于需求咨询，先梳理目标和实现路径。",
+            progress: 18
+          });
         }
         const ai = wantsPrototype
           ? null
@@ -1754,13 +2066,34 @@ const server = createServer(async (request, response) => {
               type: "text/html; charset=utf-8",
               data: Buffer.from(buildResult.html, "utf8").toString("base64")
             });
+            const packageResult = createProjectPackageArchive({
+              project,
+              html: buildResult.html,
+              title: buildResult.title
+            });
+            const packageFile = await saveProjectFile(projectsDir, project, {
+              name: `${packageResult.safeTitle}-完整软件包.zip`,
+              type: "application/zip",
+              data: packageResult.archive.toString("base64")
+            });
             project.preview = {
               ...(project.preview || {}),
               available: true,
+              conversationId: conversation.id,
               version: String(Date.now()),
               updatedAt: new Date().toISOString(),
               fileId: deliverable.id
             };
+            project.readyForAcceptance = true;
+            project.deliveryStatus = "ready";
+            project.acceptanceStatus = "open";
+            project.status = "review";
+            await saveProject(projectsDir, project);
+            project.currentStage = "软件成品与完整软件包已生成";
+            project.progressPercent = Math.max(
+              Number(project.progressPercent || 0),
+              96
+            );
             await saveProject(projectsDir, project);
             const engineerLabel =
               buildResult.engine === "codex"
@@ -1771,15 +2104,15 @@ const server = createServer(async (request, response) => {
               turnId,
               role: "assistant",
               author: "所想 AI 产品经理",
-              text: `${buildResult.title}已经由${engineerLabel}完成，文件在下面。可以立即打开使用，也可以下载保存。`,
-              attachments: [deliverable.id]
+              text: `${buildResult.title}已经由${engineerLabel}完成。可直接使用版和完整软件包都在下面，软件包包含启动文件、说明、配置清单和本地运行服务。`,
+              attachments: [deliverable.id, packageFile.id]
             });
             await execution.write({
               kind: "system",
-              label: "交付文件已发送到对话",
-              detail: "应用文件已同时保存到项目资料，客户可以直接打开或下载。",
+              label: "完整软件包已打包并交付",
+              detail: `已生成 ${packageResult.files.length} 个包内文件，可直接预览、下载和继续开发。`,
               status: "done",
-              progress: 94
+              progress: 96
             });
           } else {
             project.currentStage = "本次应用生成未完成，等待继续调整";
@@ -1981,6 +2314,26 @@ const server = createServer(async (request, response) => {
     }
 
     const clientFileRoute = url.pathname.match(/^\/api\/client\/files\/([a-f0-9]{32})$/);
+    if (clientFileRoute && request.method === "DELETE") {
+      const client = await resolveClient(request);
+      if (isClientRateLimited(`file-delete:${client.order.id}`, 40)) {
+        sendJson(response, 429, { error: "删除资料太频繁，请稍后再试" });
+        return;
+      }
+      const result = await deleteProjectFile(
+        projectsDir,
+        client.project,
+        clientFileRoute[1]
+      );
+      sendJson(response, 200, {
+        ok: true,
+        deletedId: result.file.id,
+        previewRemoved: result.previewRemoved,
+        project: publicProject(client.project)
+      });
+      return;
+    }
+
     if (clientFileRoute && request.method === "GET") {
       const client = await resolveClient(request);
       const { file, content } = await readProjectFile(

@@ -17,6 +17,108 @@ const maxPrototypeBytes = 500_000;
 const workspaceDirectoryName = "workspace";
 const prototypeEntryName = "index.html";
 
+const crcTable = (() => {
+  const table = new Uint32Array(256);
+  for (let index = 0; index < 256; index += 1) {
+    let value = index;
+    for (let bit = 0; bit < 8; bit += 1) {
+      value = value & 1 ? 0xedb88320 ^ (value >>> 1) : value >>> 1;
+    }
+    table[index] = value >>> 0;
+  }
+  return table;
+})();
+
+function crc32(buffer) {
+  let value = 0xffffffff;
+  for (const byte of buffer) {
+    value = crcTable[(value ^ byte) & 0xff] ^ (value >>> 8);
+  }
+  return (value ^ 0xffffffff) >>> 0;
+}
+
+function zipDateTime(date = new Date()) {
+  const year = Math.max(1980, date.getFullYear());
+  return {
+    date:
+      ((year - 1980) << 9) |
+      ((date.getMonth() + 1) << 5) |
+      date.getDate(),
+    time:
+      (date.getHours() << 11) |
+      (date.getMinutes() << 5) |
+      Math.floor(date.getSeconds() / 2)
+  };
+}
+
+function createZipArchive(entries) {
+  const localParts = [];
+  const centralParts = [];
+  let offset = 0;
+  const timestamp = zipDateTime();
+
+  for (const entry of entries) {
+    const name = Buffer.from(
+      String(entry.path || "").replaceAll("\\", "/"),
+      "utf8"
+    );
+    const data = Buffer.isBuffer(entry.data)
+      ? entry.data
+      : Buffer.from(String(entry.data ?? ""), "utf8");
+    const checksum = crc32(data);
+
+    const local = Buffer.alloc(30);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(20, 4);
+    local.writeUInt16LE(0x0800, 6);
+    local.writeUInt16LE(0, 8);
+    local.writeUInt16LE(timestamp.time, 10);
+    local.writeUInt16LE(timestamp.date, 12);
+    local.writeUInt32LE(checksum, 14);
+    local.writeUInt32LE(data.length, 18);
+    local.writeUInt32LE(data.length, 22);
+    local.writeUInt16LE(name.length, 26);
+    local.writeUInt16LE(0, 28);
+    localParts.push(local, name, data);
+
+    const central = Buffer.alloc(46);
+    central.writeUInt32LE(0x02014b50, 0);
+    central.writeUInt16LE(20, 4);
+    central.writeUInt16LE(20, 6);
+    central.writeUInt16LE(0x0800, 8);
+    central.writeUInt16LE(0, 10);
+    central.writeUInt16LE(timestamp.time, 12);
+    central.writeUInt16LE(timestamp.date, 14);
+    central.writeUInt32LE(checksum, 16);
+    central.writeUInt32LE(data.length, 20);
+    central.writeUInt32LE(data.length, 24);
+    central.writeUInt16LE(name.length, 28);
+    central.writeUInt16LE(0, 30);
+    central.writeUInt16LE(0, 32);
+    central.writeUInt16LE(0, 34);
+    central.writeUInt16LE(0, 36);
+    central.writeUInt32LE(0, 38);
+    central.writeUInt32LE(offset, 42);
+    centralParts.push(central, name);
+    offset += local.length + name.length + data.length;
+  }
+
+  const centralSize = centralParts.reduce(
+    (total, part) => total + part.length,
+    0
+  );
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0);
+  end.writeUInt16LE(0, 4);
+  end.writeUInt16LE(0, 6);
+  end.writeUInt16LE(entries.length, 8);
+  end.writeUInt16LE(entries.length, 10);
+  end.writeUInt32LE(centralSize, 12);
+  end.writeUInt32LE(offset, 16);
+  end.writeUInt16LE(0, 20);
+  return Buffer.concat([...localParts, ...centralParts, end]);
+}
+
 function cleanText(value, maxLength) {
   return String(value || "").replace(/\r\n/g, "\n").trim().slice(0, maxLength);
 }
@@ -278,6 +380,139 @@ export async function readProjectPrototype(projectsDir, projectId) {
   const root = await workspaceRootForProject(projectsDir, projectId);
   if (!root) return "";
   return readRegularPrototype(join(root, prototypeEntryName));
+}
+
+export function createProjectPackageArchive({ project, html, title }) {
+  const safeTitle =
+    String(title || project?.serviceName || "软件成品")
+      .replace(/[\\/:*?"<>|]/g, " ")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 80) || "软件成品";
+  const generatedAt = new Date().toISOString();
+  const fileEntries = [
+    "START-HERE.txt",
+    "README.md",
+    "package.json",
+    "server.mjs",
+    "app.manifest.json",
+    "index.html",
+    "tests/validate.mjs",
+    "start-windows.bat",
+    "start-macos.command",
+    "start-linux.sh",
+    ".gitignore"
+  ];
+  const manifest = {
+    name: safeTitle,
+    projectId: project?.id || "",
+    generatedAt,
+    entry: "index.html",
+    packageType: "standalone-web-app",
+    files: fileEntries
+  };
+  const readme = `# ${safeTitle}\n\n这是由「所想软件」客户项目空间生成的完整软件包。\n\n## 直接使用\n\n1. 双击打开 \`index.html\` 即可使用。\n2. 需要通过本地地址运行时，安装 Node.js 20 或更高版本后执行 \`npm start\`。\n3. Windows 可双击 \`start-windows.bat\`，macOS 可双击 \`start-macos.command\`，Linux 可执行 \`start-linux.sh\`。\n\n## 包内文件\n\n- \`index.html\`：可直接运行的软件入口。\n- \`server.mjs\`：零依赖本地静态服务器。\n- \`app.manifest.json\`：软件包元数据和文件清单。\n- \`tests/validate.mjs\`：基础结构检查。\n- \`START-HERE.txt\`：最短启动说明。\n\n## 数据说明\n\n软件数据保存在当前浏览器的本地存储中。更换浏览器或清理站点数据前，请先导出或备份重要资料。\n`;
+  const startHere = `${safeTitle}\r\n\r\n直接打开 index.html 即可使用。\r\n需要本地地址运行时，请安装 Node.js 20+，然后双击 start-windows.bat 或执行 npm start。\r\n`;
+  const packageJson = JSON.stringify(
+    {
+      name: `suoxiang-${String(project?.id || "app").toLowerCase()}`,
+      version: "1.0.0",
+      private: true,
+      type: "module",
+      scripts: {
+        start: "node server.mjs",
+        validate: "node tests/validate.mjs"
+      },
+      engines: {
+        node: ">=20"
+      }
+    },
+    null,
+    2
+  );
+  const serverSource = `import { createServer } from "node:http";
+import { readFile, stat } from "node:fs/promises";
+import { extname, resolve, sep } from "node:path";
+
+const root = process.cwd();
+const port = Number(process.env.PORT || 3000);
+const mime = {
+  ".html": "text/html; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".svg": "image/svg+xml"
+};
+
+createServer(async (request, response) => {
+  try {
+    const url = new URL(request.url || "/", "http://localhost");
+    let pathname = decodeURIComponent(url.pathname);
+    if (pathname.endsWith("/")) pathname += "index.html";
+    const target = resolve(root, \`.\${pathname}\`);
+    if (target !== root && !target.startsWith(\`\${root}\${sep}\`)) {
+      response.writeHead(403);
+      response.end("Forbidden");
+      return;
+    }
+    const info = await stat(target);
+    if (!info.isFile()) throw new Error("Not a file");
+    response.writeHead(200, {
+      "Content-Type": mime[extname(target).toLowerCase()] || "application/octet-stream",
+      "Cache-Control": "no-store"
+    });
+    response.end(await readFile(target));
+  } catch {
+    response.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
+    response.end("Not found");
+  }
+}).listen(port, "127.0.0.1", () => {
+  console.log(\`软件已启动：http://localhost:\${port}\`);
+});
+`;
+  const validateSource = `import { readFile } from "node:fs/promises";
+
+const html = await readFile(new URL("../index.html", import.meta.url), "utf8");
+if (!/<!doctype html/i.test(html) || !/<html[\\s>]/i.test(html) || !/<body[\\s>]/i.test(html)) {
+  throw new Error("index.html is incomplete");
+}
+console.log("package validation passed");
+`;
+
+  const archive = createZipArchive([
+    { path: "START-HERE.txt", data: startHere },
+    { path: "README.md", data: readme },
+    { path: "package.json", data: packageJson },
+    { path: "server.mjs", data: serverSource },
+    { path: "app.manifest.json", data: JSON.stringify(manifest, null, 2) },
+    { path: "index.html", data: html },
+    { path: "tests/validate.mjs", data: validateSource },
+    {
+      path: "start-windows.bat",
+      data: "@echo off\r\ncd /d \"%~dp0\"\r\nnode server.mjs\r\npause\r\n"
+    },
+    {
+      path: "start-macos.command",
+      data: "#!/bin/sh\ncd \"$(dirname \"$0\")\"\nnode server.mjs\n"
+    },
+    {
+      path: "start-linux.sh",
+      data: "#!/bin/sh\ncd \"$(dirname \"$0\")\"\nnode server.mjs\n"
+    },
+    {
+      path: ".gitignore",
+      data: "node_modules/\n.DS_Store\n*.log\n"
+    }
+  ]);
+  return {
+    archive,
+    safeTitle,
+    files: fileEntries
+  };
 }
 
 export async function validateProjectWorkspace({
