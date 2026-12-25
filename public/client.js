@@ -18,6 +18,7 @@ const state = {
   deletingFileId: "",
   feedbackOpen: false,
   feedbackSending: false,
+  mediaViewer: null,
   error: "",
   loginError: "",
   toastTimer: null,
@@ -30,6 +31,10 @@ const state = {
   collapsedWorklogs: new Set(),
   followStream: true
 };
+
+const maxUploadBatchSize = 8;
+const maxUploadFileBytes = 20 * 1024 * 1024;
+let fileDragDepth = 0;
 
 const statusLabels = {
   inquiry: "需求确认",
@@ -933,7 +938,7 @@ function render(options = {}) {
                   </div>
                   <textarea id="client-message" name="message" rows="2" maxlength="6000" placeholder="有什么好玩的想法，我都尽可能帮你实现" ${conversationBusy ? "disabled" : ""}></textarea>
                   <div class="composer-bar">
-                    <span>${icon("shield", "icon-sm")}内容只进入你的项目空间 · 可直接粘贴图片或视频</span>
+                    <span>${icon("shield", "icon-sm")}内容只进入你的项目空间 · 可粘贴或拖入图片与文件</span>
                     <button class="send-button" type="submit" ${conversationBusy ? "disabled" : ""}>
                       ${icon(state.sending ? "loader-circle" : "arrow-up", "icon-sm")}
                       ${state.sending ? "整理中" : "发送"}
@@ -946,6 +951,8 @@ function render(options = {}) {
         </section>
       </main>
       ${state.feedbackOpen ? renderFeedbackModal() : ""}
+      ${renderFileDropOverlay()}
+      ${state.mediaViewer ? renderMediaViewer() : ""}
     </div>
   `;
   hydrateIcons();
@@ -1003,6 +1010,63 @@ function renderFeedbackModal() {
   `;
 }
 
+function renderFileDropOverlay() {
+  return `
+    <div class="client-drop-overlay" id="client-drop-overlay" aria-hidden="true">
+      <div class="client-drop-panel">
+        <div class="client-drop-visual" aria-hidden="true">
+          <span class="client-drop-file document">${icon("file-text", "icon-lg")}</span>
+          <span class="client-drop-file sheet">${icon("file-spreadsheet", "icon-lg")}</span>
+          <span class="client-drop-file image">${icon("image", "icon-lg")}</span>
+        </div>
+        <strong>文件和图片拖动到此处即可上传</strong>
+        <p>最多 ${maxUploadBatchSize} 个，每个 ${formatBytes(maxUploadFileBytes)}</p>
+      </div>
+    </div>
+  `;
+}
+
+function safeMediaUrl(value) {
+  try {
+    const url = new URL(String(value || ""), window.location.origin);
+    if (url.origin !== window.location.origin) return "";
+    return `${url.pathname}${url.search}`;
+  } catch {
+    return "";
+  }
+}
+
+function renderMediaViewer() {
+  const viewer = state.mediaViewer;
+  if (!viewer?.url) return "";
+  const mediaUrl = safeMediaUrl(viewer.url);
+  if (!mediaUrl) return "";
+  return `
+    <div class="client-media-viewer" data-action="close-media-viewer" role="dialog" aria-modal="true" aria-label="${escapeHtml(viewer.name || "图片预览")}">
+      <section class="client-media-panel" data-media-panel>
+        <header class="client-media-head">
+          <span>${escapeHtml(viewer.name || "图片预览")}</span>
+          <div>
+            <a class="icon-button" href="${escapeHtml(mediaUrl)}" download title="下载原文件" aria-label="下载原文件">
+              ${icon("download", "icon-sm")}
+            </a>
+            <button class="icon-button" type="button" data-action="close-media-viewer" title="关闭预览" aria-label="关闭预览">
+              ${icon("x", "icon-sm")}
+            </button>
+          </div>
+        </header>
+        <div class="client-media-canvas">
+          ${
+            viewer.kind === "video"
+              ? `<video src="${escapeHtml(mediaUrl)}" controls autoplay playsinline></video>`
+              : `<img src="${escapeHtml(mediaUrl)}" alt="${escapeHtml(viewer.name || "图片预览")}" />`
+          }
+        </div>
+      </section>
+    </div>
+  `;
+}
+
 function fileIcon(name) {
   const extension = String(name).split(".").pop()?.toLowerCase();
   if (["png", "jpg", "jpeg", "webp", "gif"].includes(extension)) return "image";
@@ -1025,10 +1089,21 @@ function renderMessageAttachments(attachments = []) {
           const downloadUrl = attachment.url || inlineUrl;
           if (attachment.kind === "image") {
             return `
-              <a class="message-media image" href="${escapeHtml(inlineUrl)}" target="_blank" rel="noopener noreferrer">
+              <button
+                class="message-media image"
+                type="button"
+                data-action="open-media-viewer"
+                data-media-kind="image"
+                data-media-url="${escapeHtml(inlineUrl)}"
+                data-media-name="${escapeHtml(attachment.name)}"
+                aria-label="查看图片 ${escapeHtml(attachment.name)}"
+              >
                 <img src="${escapeHtml(inlineUrl)}" alt="${escapeHtml(attachment.name)}" loading="lazy" />
-                <span>${escapeHtml(attachment.name)}</span>
-              </a>
+                <span class="message-media-caption">
+                  <span>${escapeHtml(attachment.name)}</span>
+                  ${icon("maximize-2", "icon-sm")}
+                </span>
+              </button>
             `;
           }
           if (attachment.kind === "video") {
@@ -1527,8 +1602,13 @@ function uploadDisplayName(file) {
 }
 
 async function uploadFiles(fileList) {
-  const files = Array.from(fileList || []).filter(Boolean).slice(0, 8);
-  if (!files.length || state.uploading) return;
+  const selectedFiles = Array.from(fileList || []).filter(Boolean);
+  if (!selectedFiles.length || state.uploading) return;
+  if (selectedFiles.length > maxUploadBatchSize) {
+    showToast(`一次最多上传 ${maxUploadBatchSize} 个文件`);
+    return;
+  }
+  const files = selectedFiles;
   if (
     state.sending ||
     state.creatingConversation ||
@@ -1540,7 +1620,9 @@ async function uploadFiles(fileList) {
     showToast("请等待当前 AI 回复完成后再上传");
     return;
   }
-  const oversized = files.find((file) => Number(file.size || 0) > 20 * 1024 * 1024);
+  const oversized = files.find(
+    (file) => Number(file.size || 0) > maxUploadFileBytes
+  );
   if (oversized) {
     showToast("单个文件不能超过 20MB");
     return;
@@ -1575,7 +1657,10 @@ async function uploadFiles(fileList) {
         lastError = error instanceof Error ? error.message : "附件上传失败";
       }
     }
-    if (uploaded) syncIdleActivities();
+    if (uploaded) {
+      state.followStream = true;
+      syncIdleActivities();
+    }
     if (failed) {
       showToast(
         uploaded
@@ -1593,6 +1678,22 @@ async function uploadFiles(fileList) {
 
 async function uploadFile(file) {
   return uploadFiles(file ? [file] : []);
+}
+
+function dragContainsFiles(event) {
+  return Array.from(event.dataTransfer?.types || []).includes("Files");
+}
+
+function setFileDropOverlay(visible) {
+  const overlay = document.querySelector("#client-drop-overlay");
+  if (!overlay) return;
+  overlay.classList.toggle("visible", visible);
+  overlay.setAttribute("aria-hidden", visible ? "false" : "true");
+}
+
+function resetFileDropOverlay() {
+  fileDragDepth = 0;
+  setFileDropOverlay(false);
 }
 
 async function requestAcceptance(form) {
@@ -1884,6 +1985,34 @@ document.addEventListener("click", (event) => {
   const actionNode = event.target.closest("[data-action]");
   if (!actionNode) return;
   const { action } = actionNode.dataset;
+  if (action === "open-media-viewer") {
+    const mediaUrl = safeMediaUrl(actionNode.dataset.mediaUrl);
+    if (!mediaUrl) {
+      showToast("图片地址已失效，请重新上传");
+      return;
+    }
+    state.mediaViewer = {
+      kind: actionNode.dataset.mediaKind === "video" ? "video" : "image",
+      url: mediaUrl,
+      name: actionNode.dataset.mediaName || "附件预览"
+    };
+    render();
+    requestAnimationFrame(() =>
+      document.querySelector(".client-media-head .icon-button:last-child")?.focus()
+    );
+    return;
+  }
+  if (action === "close-media-viewer") {
+    if (
+      actionNode.classList.contains("client-media-viewer") &&
+      event.target.closest("[data-media-panel]")
+    ) {
+      return;
+    }
+    state.mediaViewer = null;
+    render();
+    return;
+  }
   if (action === "toggle-worklog") {
     const worklog = actionNode.closest("[data-message-worklog]");
     const worklogId = actionNode.dataset.worklogId;
@@ -1972,7 +2101,43 @@ document.addEventListener("paste", (event) => {
   uploadFiles(mediaFiles);
 });
 
+document.addEventListener("dragenter", (event) => {
+  if (!state.authenticated || !state.project || !dragContainsFiles(event)) return;
+  event.preventDefault();
+  fileDragDepth += 1;
+  setFileDropOverlay(true);
+});
+
+document.addEventListener("dragover", (event) => {
+  if (!state.authenticated || !state.project || !dragContainsFiles(event)) return;
+  event.preventDefault();
+  if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
+  setFileDropOverlay(true);
+});
+
+document.addEventListener("dragleave", (event) => {
+  if (!state.authenticated || !state.project || !dragContainsFiles(event)) return;
+  event.preventDefault();
+  fileDragDepth = Math.max(0, fileDragDepth - 1);
+  if (fileDragDepth === 0) setFileDropOverlay(false);
+});
+
+document.addEventListener("drop", (event) => {
+  if (!state.authenticated || !state.project || !dragContainsFiles(event)) return;
+  event.preventDefault();
+  const files = Array.from(event.dataTransfer?.files || []);
+  resetFileDropOverlay();
+  uploadFiles(files);
+});
+
+window.addEventListener("blur", resetFileDropOverlay);
+
 document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && state.mediaViewer) {
+    state.mediaViewer = null;
+    render();
+    return;
+  }
   if (event.key === "Escape" && state.feedbackOpen) {
     state.feedbackOpen = false;
     render();

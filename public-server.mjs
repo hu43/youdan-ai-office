@@ -2224,11 +2224,18 @@ const server = createServer(async (request, response) => {
         client.project,
         payload.conversationId
       );
+      const kindLabel =
+        fileKind(file) === "image"
+          ? "图片"
+          : fileKind(file) === "video"
+            ? "视频"
+            : "项目资料";
       await appendProjectMessage(projectsDir, client.project, {
         conversationId: conversation.id,
-        role: "system",
-        author: "项目空间",
-        text: `客户上传了附件：${file.name}`
+        role: "client",
+        author: String(client.project.client || "客户"),
+        text: `上传了${kindLabel}：${file.name}`,
+        attachments: [file.id]
       });
       sendJson(response, 201, {
         ok: true,
