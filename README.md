@@ -102,6 +102,15 @@ OPENAI_BASE_URL=https://你的兼容接口地址
 OPENAI_MODEL=你的模型名
 ```
 
+当前本机内部调试使用 Magpie 的华为 DevEco Code 模型：
+
+```dotenv
+OPENAI_BASE_URL=http://127.0.0.1:3425/v1
+OPENAI_MODEL=deveco/DeepSeek-V4.1-Flash-1214
+```
+
+启动客户站前需确保本机 Magpie 正在运行；实际 Key 只放在 `work/provider.env`，由启动脚本注入进程，不写入网页或 Git。
+
 没有配置模型时，平台使用本地业务助手作为降级方案。
 
 ## 数据与安全
