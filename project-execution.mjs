@@ -215,6 +215,19 @@ export function createProjectExecutionRecorder({
     return publicEvent(target);
   }
 
+  async function update(event, patch = {}) {
+    const target = (project.executionLog || []).find((item) => item.id === event?.id);
+    if (!target) return publicEvent(event || {});
+    target.detail = cleanText(patch.detail ?? target.detail, 600);
+    target.command = cleanText(patch.command ?? target.command, 600);
+    target.output = cleanText(patch.output ?? target.output, 4000);
+    if (patch.progress !== undefined) {
+      target.progress = Math.max(0, Math.min(100, Number(patch.progress || 0)));
+    }
+    await persist(target);
+    return publicEvent(target);
+  }
+
   async function write(input = {}) {
     const event = await start(input);
     return finish(event, {
@@ -225,7 +238,7 @@ export function createProjectExecutionRecorder({
     });
   }
 
-  return { start, finish, write };
+  return { start, finish, update, write };
 }
 
 export async function writeProjectPrototype(projectsDir, projectId, html) {

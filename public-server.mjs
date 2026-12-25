@@ -20,7 +20,6 @@ import {
   validateProjectWorkspace,
   writeProjectPrototype
 } from "./project-execution.mjs";
-import { buildReadyToUseApp } from "./ready-app.mjs";
 import {
   authenticateClient,
   clearClientSessionCookieHeader,
@@ -44,6 +43,12 @@ const port = Number(process.env.PUBLIC_PORT || 4174);
 const defaultAiBaseUrl = "http://192.168.110.103:3425";
 const defaultAiModel = "deveco/DeepSeek-V4.1-Flash-1017";
 const maintenanceReply = "系统维护中，请联系管理员。";
+const directResponseTemplateOptions = {
+  chat_template_kwargs: {
+    thinking: false,
+    enable_thinking: false
+  }
+};
 
 await loadProviderEnvironment(rootDir);
 
@@ -499,13 +504,59 @@ function customerSafeReply(value) {
     .slice(0, 6000);
 }
 
-function deliverableFileName(project) {
-  const base = String(project.serviceName || "软件")
+function cleanDeliverableName(value) {
+  const decoded = String(value || "")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#0*39;/gi, "'");
+  return decoded
     .replace(/[\\/:*?"<>|.]/g, "_")
     .replace(/\s+/g, " ")
     .trim()
     .slice(0, 90);
-  return `${base || "软件"}-可直接使用版.html`;
+}
+
+function deliverableFileName(project, customerMessage, html) {
+  const titleMatch = String(html || "").match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+  const fromTitle = cleanDeliverableName(titleMatch?.[1]);
+  const fromRequest = cleanDeliverableName(
+    String(customerMessage || "")
+      .replace(/(?:帮我|给我|请你|你帮我|我想要|我想|做一个|做个|做|开发|实现|生成)/g, " ")
+      .replace(/[，。！？、,.!?]/g, " ")
+  ).slice(0, 42);
+  const fallback = cleanDeliverableName(project.serviceName) || "软件成品";
+  return `${fromTitle || fromRequest || fallback}-可直接使用版.html`;
+}
+
+function extractHtmlDocument(content) {
+  let value = String(content || "").replace(/^\uFEFF/, "").trim();
+  const fenced = value.match(/```(?:html)?\s*([\s\S]*?)```/i);
+  if (fenced) value = fenced[1].trim();
+
+  const startMatch = value.match(/<!doctype html|<html[\s>]/i);
+  if (startMatch?.index > 0) {
+    value = value.slice(startMatch.index).trim();
+  }
+  const end = value.toLowerCase().lastIndexOf("</html>");
+  if (end >= 0) value = value.slice(0, end + 7).trim();
+  if (/^<html[\s>]/i.test(value)) value = `<!doctype html>\n${value}`;
+  return value;
+}
+
+function aiConversationContext(project, conversation) {
+  return (project.messages || [])
+    .filter((message) => message.conversationId === conversation.id)
+    .filter((message) => !["system"].includes(message.role))
+    .slice(-20)
+    .map((message) => {
+      const role = ["assistant", "owner"].includes(message.role) ? "AI" : "客户";
+      return `${role}：${String(message.text || "").slice(0, 5000)}`;
+    })
+    .join("\n\n");
 }
 
 async function generateProjectPrototype({
@@ -517,53 +568,226 @@ async function generateProjectPrototype({
 }) {
   let activeEvent = null;
   try {
+    const apiKey = process.env.OPENAI_API_KEY;
+    if (!apiKey) {
+      return { ok: false, reason: "AI 工程师服务未配置，请联系管理员" };
+    }
+    const baseUrl = (process.env.OPENAI_BASE_URL || defaultAiBaseUrl).replace(/\/$/, "");
+    const model = process.env.OPENAI_MODEL || defaultAiModel;
+    const conversation = ensureProjectConversation(project, conversationId);
+    const conversationHistory = aiConversationContext(project, conversation);
+    const fileContext =
+      (project.files || [])
+        .slice(-20)
+        .map((file) => `- ${file.name}（${fileKind(file)}）`)
+        .join("\n") || "暂无";
+
     activeEvent = await execution.start({
       kind: "thought",
-      label: "拆解本轮交付要求",
+      label: "AI 工程师理解本轮交付",
       detail:
-        "已识别为明确的实现指令。本轮直接装配可交付应用文件，不再等待上游模型整页生成，避免只有回复没有文件。",
+        "本轮以当前对话里的客户原话为准。项目名称和旧项目说明只作背景，不能覆盖客户这次明确提出的产品目标。",
       progress: 56
-    });
-    const conversation = ensureProjectConversation(project, conversationId);
-    const scopedProject = {
-      ...project,
-      messages: (project.messages || []).filter(
-        (message) => message.conversationId === conversation.id
-      )
-    };
-    const app = buildReadyToUseApp({
-      project: scopedProject,
-      customerMessage
     });
     await execution.finish(activeEvent, {
       status: "done",
       detail:
-        "已根据当前项目资料确定应用结构和核心业务闭环，执行范围只限当前项目工作区。",
-      output: `${app.label} · ${Buffer.byteLength(app.html)} bytes`,
+        "已确认由网页 AI 工程师直接生成成品，不使用行业模板替代客户需求。",
+      output: `conversation ${conversation.id}`,
       progress: 66
     });
 
     onActivity?.({
       id: "implementation",
-      label: "装配可直接使用版",
+      label: "AI 工程师正在生成成品",
       status: "running",
-      detail: "正在生成完整页面、数据结构和可直接操作的业务流程",
+      detail: "正在根据当前对话编写完整页面、交互和业务逻辑",
       progress: 70
     });
+
+    const prompt = `你是「所想软件」的 AI 工程师，正在为客户完成一个可以直接使用的单文件 Web 应用。
+
+第一优先级：只根据「当前 AI 对话」中的客户原话完成产品。下面的项目名称、项目说明和历史附件只能帮助理解背景；如果它们和当前对话冲突，必须忽略旧背景，绝不能把客户没有要求的行业或功能硬套进去。
+
+本轮客户原话：
+${String(customerMessage || "").slice(0, 4000)}
+
+当前 AI 对话：
+${conversationHistory || "暂无"}
+
+项目背景（仅作参考，可能与本轮需求无关）：
+- 项目名称：${project.serviceName || "未命名"}
+- 项目说明：${clientSafeBrief(project.brief)}
+- 项目附件：
+${fileContext}
+
+交付要求：
+- 只输出一份完整 HTML，从 <!doctype html> 开始，到 </html> 结束。不要 Markdown 代码块，不要解释，不要省略代码。
+- 必须是真正可操作、可交付的成品，不是介绍页、演示壳子、占位按钮或“敬请期待”。
+- 如果客户要视觉页面、祝福页、爱心程序、互动小游戏或分享页，就实现对应的视觉、动画和交互，不要改成管理后台或数据表格。
+- 如果客户要业务工具，必须实现完整的新增、编辑、删除、查询、筛选或核心业务闭环。
+- 需要保存数据时使用浏览器 localStorage；刷新后数据应保留。禁止访问平台登录态、cookie、sessionStorage 或任何网络接口。
+- 使用内联 CSS、内联 JavaScript、内联 SVG/Canvas；不得引用外部脚本、字体、图片、接口或 CDN。
+- 手机和电脑都要可用，做好响应式布局、触控操作、可读性和无横向溢出。
+- 不使用 eval、new Function、iframe、object、embed、base 或自动跳转。
+- SVG 命名空间可以完全省略，避免出现任何 http:// 或 https:// 地址。
+- 页面标题要准确对应客户需求，并在页面里体现真实可分享的结果。
+- 在保证完整可用的前提下保持代码紧凑，整个 HTML 尽量控制在 60KB 内；不要写大段注释、重复样式、base64 图片或冗长说明。
+- 不要输出任何“我不能生成图片”“请你自己保存代码”“需要你部署”之类的话，因为系统会把这份 HTML 写成文件并直接发到客户对话。
+
+现在直接输出完整 HTML。`;
+
+    activeEvent = await execution.start({
+      kind: "command",
+      label: "调用网页 AI 工程师生成代码",
+      detail: "把当前客户对话交给 AI 工程师，由它编写真正的应用文件",
+      command: `POST /chat/completions  model=${model}  stream=true  mode=code-generation`,
+      progress: 72
+    });
+    const response = await fetch(`${baseUrl}/chat/completions`, {
+      method: "POST",
+      headers: {
+        Accept: "text/event-stream",
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${apiKey}`
+      },
+      signal: AbortSignal.timeout(600_000),
+      body: JSON.stringify({
+        ...directResponseTemplateOptions,
+        model,
+        temperature: 0.25,
+        stream: true,
+        max_tokens: 9000,
+        messages: [{ role: "user", content: prompt }]
+      })
+    });
+    if (!response.ok) {
+      const errorText = await response.text();
+      console.error(
+        `Project AI engineer error ${response.status}: ${errorText.slice(0, 240)}`
+      );
+      await execution.finish(activeEvent, {
+        status: "error",
+        detail: "网页 AI 工程师没有正常返回代码",
+        output: `HTTP ${response.status}`,
+        progress: 72
+      });
+      return { ok: false, reason: `AI 工程师服务返回 HTTP ${response.status}` };
+    }
+    await execution.finish(activeEvent, {
+      status: "done",
+      detail: "网页 AI 工程师已接受生成任务",
+      output: `HTTP ${response.status}`,
+      progress: 76
+    });
+
+    activeEvent = await execution.start({
+      kind: "command",
+      label: "接收 AI 工程师代码流",
+      detail: "逐段接收模型生成的真实应用代码，完成后提取完整 HTML",
+      command: "consume text/event-stream  mode=code-generation",
+      progress: 80
+    });
+
+    let generated = "";
+    let reasoning = "";
+    let lastReportedBytes = 0;
+    const contentType = String(response.headers.get("content-type") || "").toLowerCase();
+    if (!contentType.includes("text/event-stream")) {
+      const result = await response.json();
+      generated = result.choices?.[0]?.message?.content || "";
+      reasoning = result.choices?.[0]?.message?.reasoning_content || "";
+    } else {
+      if (!response.body) throw new Error("AI 工程师没有返回可读取的代码流");
+      const decoder = new TextDecoder();
+      let buffer = "";
+      const processLine = (line) => {
+        const cleanLine = line.replace(/\r$/, "").trim();
+        if (!cleanLine.startsWith("data:")) return;
+        const payload = cleanLine.slice(5).trim();
+        if (!payload || payload === "[DONE]") return;
+        let data;
+        try {
+          data = JSON.parse(payload);
+        } catch {
+          return;
+        }
+        if (data.error) {
+          throw new Error(data.error.message || "AI 工程师代码生成失败");
+        }
+        reasoning += data.choices?.[0]?.delta?.reasoning_content ?? "";
+        generated +=
+          data.choices?.[0]?.delta?.content ??
+          data.choices?.[0]?.message?.content ??
+          "";
+      };
+
+      for await (const chunk of response.body) {
+        buffer += decoder.decode(chunk, { stream: true });
+        let lineBreak = buffer.indexOf("\n");
+        while (lineBreak >= 0) {
+          processLine(buffer.slice(0, lineBreak));
+          buffer = buffer.slice(lineBreak + 1);
+          lineBreak = buffer.indexOf("\n");
+        }
+        const generatedBytes = Buffer.byteLength(generated);
+        if (activeEvent && generatedBytes - lastReportedBytes >= 6000) {
+          lastReportedBytes = generatedBytes;
+          await execution.update(activeEvent, {
+            detail: "正在持续接收网页 AI 生成的成品代码",
+            output: `streamed ${generatedBytes} bytes`,
+            progress: Math.min(84, 80 + Math.floor(generatedBytes / 8000))
+          });
+        }
+      }
+      buffer += decoder.decode();
+      if (buffer.trim()) processLine(buffer);
+    }
+
+    await execution.finish(activeEvent, {
+      status: generated ? "done" : "error",
+      detail: generated ? "AI 工程师代码流接收完成" : "AI 工程师没有返回代码",
+      output: `received ${Buffer.byteLength(generated)} bytes`,
+      progress: generated ? 84 : 80
+    });
+    if (!generated) {
+      return {
+        ok: false,
+        reason: reasoning
+          ? "AI 工程师只返回了内部推理，没有输出正式成品代码"
+          : "AI 工程师没有返回成品代码"
+      };
+    }
+
+    const html = extractHtmlDocument(generated);
+    if (
+      html.length < 500 ||
+      !/<html[\s>]/i.test(html) ||
+      !/<\/html>/i.test(html)
+    ) {
+      await execution.write({
+        kind: "system",
+        label: "AI 输出不是完整 HTML",
+        detail: "本轮拒绝把不完整代码当成成品，没有标记为已交付。",
+        status: "error",
+        progress: 84
+      });
+      return { ok: false, reason: "AI 工程师返回的 HTML 不完整，请重新发送一次" };
+    }
 
     activeEvent = await execution.start({
       kind: "file",
       label: "写入项目隔离工作区",
       detail: "只写入当前客户项目自己的 workspace 目录",
       command: `write data/projects/${project.id}/workspace/index.html`,
-      progress: 74
+      progress: 86
     });
-    const written = await writeProjectPrototype(projectsDir, project.id, app.html);
+    const written = await writeProjectPrototype(projectsDir, project.id, html);
     await execution.finish(activeEvent, {
       status: "done",
-      detail: "应用文件已真实写入",
+      detail: "AI 生成的成品文件已真实写入",
       output: `${written.relativePath}  ${written.bytes} bytes`,
-      progress: 80
+      progress: 88
     });
 
     activeEvent = await execution.start({
@@ -571,7 +795,7 @@ async function generateProjectPrototype({
       label: "运行本地结构校验",
       detail: "检查 HTML 结构、文件大小和外部资源限制",
       command: `node tools/validate-workspace.mjs ${project.id}/workspace`,
-      progress: 84
+      progress: 90
     });
     const validation = await validateProjectWorkspace({
       rootDir,
@@ -582,7 +806,7 @@ async function generateProjectPrototype({
       status: "done",
       detail: "命令执行成功，应用文件通过结构校验",
       output: validation.output,
-      progress: 90
+      progress: 92
     });
 
     project.preview = {
@@ -597,10 +821,18 @@ async function generateProjectPrototype({
       id: "implementation",
       label: "可直接使用版已生成",
       status: "done",
-      detail: `${app.label}已写入并通过校验，可直接打开使用或下载保存`,
+      detail: "AI 工程师生成的成品已写入并通过校验，可直接打开使用或下载保存",
       progress: 94
     });
-    return { ok: true, written, validation, html: app.html };
+    return {
+      ok: true,
+      written,
+      validation,
+      html,
+      title:
+        cleanDeliverableName(html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1]) ||
+        "AI 成品"
+    };
   } catch (error) {
     console.error(error);
     if (activeEvent) {
@@ -783,6 +1015,7 @@ ${fileContext}`;
     },
     signal: AbortSignal.timeout(90_000),
     body: JSON.stringify({
+      ...directResponseTemplateOptions,
       model,
       temperature: 0.35,
       stream: true,
@@ -1273,7 +1506,7 @@ const server = createServer(async (request, response) => {
           });
           if (buildResult.ok) {
             const deliverable = await saveProjectFile(projectsDir, project, {
-              name: deliverableFileName(project),
+              name: deliverableFileName(project, message, buildResult.html),
               type: "text/html; charset=utf-8",
               data: Buffer.from(buildResult.html, "utf8").toString("base64")
             });
@@ -1289,7 +1522,7 @@ const server = createServer(async (request, response) => {
               conversationId: conversation.id,
               role: "assistant",
               author: "所想 AI 产品经理",
-              text: "可直接使用版已经做好，文件在下面。可以立即打开使用，也可以下载保存。",
+              text: `${buildResult.title}已经由网页 AI 工程师完成，文件在下面。可以立即打开使用，也可以下载保存。`,
               attachments: [deliverable.id]
             });
             await execution.write({

@@ -68,7 +68,11 @@ if (/<(?:script|link|img|video|source)[^>]+(?:src|href)=["'](?:https?:|\/\/)/i.t
 if (/(?:src|href|srcset)=["']\s*(?:https?:|\/\/)/i.test(html)) {
   throw new Error("index.html 不允许引用外部协议资源");
 }
-if (/https?:\/\//i.test(html)) {
+const htmlWithoutSafeNamespaces = html
+  .replaceAll("http://www.w3.org/2000/svg", "")
+  .replaceAll("http://www.w3.org/1999/xlink", "")
+  .replaceAll("http://www.w3.org/1999/xhtml", "");
+if (/https?:\/\//i.test(htmlWithoutSafeNamespaces)) {
   throw new Error("index.html 不允许包含外部网络地址");
 }
 
