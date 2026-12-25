@@ -23,7 +23,8 @@ const state = {
   streamRenderFrame: 0,
   activityRenderFrame: 0,
   activities: [],
-  executionAutoScroll: true,
+  expandedWorklogs: new Set(),
+  collapsedWorklogs: new Set(),
   followStream: true
 };
 
@@ -158,36 +159,196 @@ function formatExecutionTime(value) {
   }).format(date);
 }
 
-function renderExecutions() {
-  const events = (state.project?.executionLog || []).slice(-40);
-  if (!events.length) {
-    return `
-      <div class="execution-empty">
-        ${icon("terminal", "icon-sm")}
-        <p>还没有执行记录。发送“开始做”或“继续实现”后，这里会显示真实命令和结果。</p>
-      </div>
-    `;
+function executionKindIcon(kind) {
+  return {
+    thought: "sparkles",
+    command: "terminal",
+    file: "file-code-2",
+    verify: "badge-check",
+    system: "info"
+  }[kind] || "activity";
+}
+
+function formatDuration(value) {
+  const milliseconds = Math.max(0, Number(value || 0));
+  if (!milliseconds) return "";
+  if (milliseconds < 1000) return `${Math.round(milliseconds)} ms`;
+  if (milliseconds < 60_000) return `${(milliseconds / 1000).toFixed(1)} 秒`;
+  return `${Math.floor(milliseconds / 60_000)} 分 ${Math.round(
+    (milliseconds % 60_000) / 1000
+  )} 秒`;
+}
+
+function executionEventsForMessage(message, index, messages) {
+  if (!["assistant", "owner"].includes(message.role)) return [];
+  const events = state.project?.executionLog || [];
+  if (message.turnId) {
+    return events.filter((event) => event.turnId === message.turnId);
   }
-  return events
-    .map(
-      (event) => `
-        <article class="execution-event ${escapeHtml(event.status || "done")}">
-          <div class="execution-event-head">
-            <span class="execution-kind ${escapeHtml(event.kind || "system")}">${escapeHtml(executionKindLabel(event.kind))}</span>
-            <strong>${escapeHtml(event.label || "执行操作")}</strong>
-            <time>${escapeHtml(formatExecutionTime(event.createdAt))}</time>
+
+  let clientMessage = null;
+  for (let cursor = index - 1; cursor >= 0; cursor -= 1) {
+    if (messages[cursor].role === "client") {
+      clientMessage = messages[cursor];
+      break;
+    }
+  }
+  if (!clientMessage?.createdAt) return [];
+
+  const startAt = new Date(clientMessage.createdAt).getTime();
+  const nextClient = messages
+    .slice(index + 1)
+    .find((item) => item.role === "client" && item.createdAt);
+  const endAt = nextClient?.createdAt
+    ? new Date(nextClient.createdAt).getTime()
+    : Number.POSITIVE_INFINITY;
+
+  return events.filter((event) => {
+    if (
+      message.conversationId &&
+      event.conversationId &&
+      event.conversationId !== message.conversationId
+    ) {
+      return false;
+    }
+    const createdAt = new Date(event.createdAt || 0).getTime();
+    return createdAt >= startAt && createdAt < endAt;
+  });
+}
+
+function executionState(events) {
+  if (!events.length) return "waiting";
+  const latest = events[events.length - 1];
+  if (latest.status === "running") return "running";
+  if (latest.status === "error") return "error";
+  return "done";
+}
+
+function executionSummary(events) {
+  if (!events.length) return "正在准备执行过程";
+  const latest = events[events.length - 1];
+  const recoveredIssues = events.filter((event) => event.status === "error").length;
+  const duration = events.reduce(
+    (total, event) => total + Math.max(0, Number(event.durationMs || 0)),
+    0
+  );
+  if (latest.status === "running") {
+    return `正在执行 · ${latest.label || "处理当前步骤"}`;
+  }
+  if (latest.status === "error") {
+    return `已检查到问题 · ${latest.label || "查看执行记录"}`;
+  }
+  return `${recoveredIssues ? "已自动恢复并完成" : "已完成"} · ${events.length} 个工作步骤${duration ? ` · ${formatDuration(duration)}` : ""}`;
+}
+
+function renderWorklogActivities(show) {
+  if (!show || !state.activities.length) return "";
+  return `
+    <div class="worklog-activities">
+      ${state.activities
+        .map(
+          (activity) => `
+            <div class="worklog-activity ${escapeHtml(activity.status || "waiting")}">
+              <span aria-hidden="true"></span>
+              <div>
+                <strong>${escapeHtml(activity.label || "正在执行")}</strong>
+                <small>${escapeHtml(activity.detail || "")}</small>
+              </div>
+            </div>
+          `
+        )
+        .join("")}
+    </div>
+  `;
+}
+
+function renderWorklogEvent(event) {
+  const status = ["running", "done", "error"].includes(event.status)
+    ? event.status
+    : "done";
+  return `
+    <article class="worklog-event ${status}">
+      <span class="worklog-event-marker">${icon(executionKindIcon(event.kind), "icon-sm")}</span>
+      <div class="worklog-event-main">
+        <div class="worklog-event-head">
+          <span class="worklog-kind">${escapeHtml(executionKindLabel(event.kind))}</span>
+          <strong>${escapeHtml(event.label || "执行操作")}</strong>
+          <time>${escapeHtml(formatExecutionTime(event.createdAt))}</time>
+        </div>
+        ${event.detail ? `<p>${escapeHtml(event.detail)}</p>` : ""}
+        ${
+          event.command
+            ? `<code class="worklog-command"><span>$</span> ${escapeHtml(event.command)}</code>`
+            : ""
+        }
+        ${
+          event.output
+            ? `
+              <details class="worklog-output" data-output-id="${escapeHtml(event.id)}">
+                <summary>查看执行输出</summary>
+                <pre>${escapeHtml(event.output)}</pre>
+              </details>
+            `
+            : ""
+        }
+      </div>
+    </article>
+  `;
+}
+
+function renderWorklogBody(message, index, messages, isStreaming) {
+  const events = executionEventsForMessage(message, index, messages);
+  return `
+    ${renderWorklogActivities(isStreaming)}
+    ${
+      events.length
+        ? `<div class="worklog-timeline">${events.map(renderWorklogEvent).join("")}</div>`
+        : `
+          <div class="worklog-empty">
+            ${icon("loader-circle", "icon-sm worklog-spinner")}
+            <span>正在读取当前项目资料并准备下一步...</span>
           </div>
-          ${event.detail ? `<p>${escapeHtml(event.detail)}</p>` : ""}
-          ${event.command ? `<code><span>$</span> ${escapeHtml(event.command)}</code>` : ""}
-          ${
-            event.output
-              ? `<pre>${escapeHtml(event.output)}</pre>`
-              : ""
-          }
-        </article>
-      `
-    )
-    .join("");
+        `
+    }
+  `;
+}
+
+function worklogShouldOpen(message, isStreaming, messages) {
+  if (state.expandedWorklogs.has(message.id)) return true;
+  if (state.collapsedWorklogs.has(message.id)) return false;
+  const lastAssistant = [...messages]
+    .reverse()
+    .find((item) => ["assistant", "owner"].includes(item.role));
+  return isStreaming || lastAssistant?.id === message.id;
+}
+
+function renderMessageWorklog(message, index, messages, isStreaming) {
+  if (!["assistant", "owner"].includes(message.role)) return "";
+  const events = executionEventsForMessage(message, index, messages);
+  if (!events.length && !isStreaming) return "";
+  const status = executionState(events);
+  const open = worklogShouldOpen(message, isStreaming, messages);
+  return `
+    <section class="message-worklog ${escapeHtml(status)} ${open ? "open" : ""}" data-message-worklog="${escapeHtml(message.id)}">
+      <button
+        class="worklog-toggle"
+        type="button"
+        data-action="toggle-worklog"
+        data-worklog-id="${escapeHtml(message.id)}"
+        aria-expanded="${open ? "true" : "false"}"
+      >
+        <span class="worklog-status-icon">${icon("terminal", "icon-sm")}</span>
+        <span class="worklog-summary-copy">
+          <strong>${isStreaming ? "AI 工作过程" : "执行过程"}</strong>
+          <small>${escapeHtml(executionSummary(events))}</small>
+        </span>
+        <span class="worklog-chevron">${icon("chevron-down", "icon-sm")}</span>
+      </button>
+      <div class="worklog-body">
+        ${renderWorklogBody(message, index, messages, isStreaming)}
+      </div>
+    </section>
+  `;
 }
 
 function visibleProgress() {
@@ -201,25 +362,6 @@ function visibleProgress() {
     );
   }
   return clampPercent(state.project?.progressPercent);
-}
-
-function renderActivities() {
-  const activities = state.activities.length
-    ? state.activities
-    : idleActivities(state.project);
-  return activities
-    .map(
-      (activity) => `
-        <div class="ai-activity ${escapeHtml(activity.status || "waiting")}">
-          <span class="activity-state" aria-hidden="true"></span>
-          <div>
-            <strong>${escapeHtml(activity.label || "执行中")}</strong>
-            <p>${escapeHtml(activity.detail || "")}</p>
-          </div>
-        </div>
-      `
-    )
-    .join("");
 }
 
 function icon(name, className = "icon") {
@@ -587,14 +729,26 @@ function render(options = {}) {
             </div>
           </header>
 
+          <div class="run-state ${state.sending ? "active" : ""}" aria-label="项目执行进度">
+            <div class="run-state-row">
+              <span class="run-state-title">
+                <i aria-hidden="true"></i>
+                <span data-run-state-label>${state.sending ? "AI 正在执行" : "当前项目进度"}</span>
+              </span>
+              <strong data-project-stage-label>${escapeHtml(currentStage)}</strong>
+              <span class="run-state-percent" data-project-progress-value>${progress}%</span>
+            </div>
+            <div class="run-state-track"><i data-project-progress-fill style="width:${progress}%"></i></div>
+          </div>
+
           <div class="chat-body">
             <div class="conversation-pane">
               <div class="message-thread" id="message-thread" aria-live="polite">
                 <div class="thread-intro">
                   <span>${icon("sparkles", "icon-sm")}</span>
-                  <p>直接说你想做什么软件。信息不全也没关系，我会继续追问，并给你初步方案、周期和下一步。</p>
+                  <p>直接说你想做什么软件。我会梳理需求、说明进度，并把可用的结果直接交付给你。</p>
                 </div>
-                ${messages.map(renderMessage).join("")}
+                ${messages.map((message, index) => renderMessage(message, index, messages)).join("")}
                 ${
                   state.sending && !state.streamingMessageId
                     ? `<div class="typing-row"><span class="engineer-avatar small">AI</span><span class="typing-text"><i></i><i></i><i></i>正在整理项目答复</span></div>`
@@ -615,31 +769,6 @@ function render(options = {}) {
                 </form>
               </div>
             </div>
-
-            <aside class="ai-execution-panel" aria-label="AI 执行状态">
-              <div class="execution-head">
-                <span class="execution-title"><i></i><strong>AI 执行终端</strong></span>
-                <span class="execution-live ${state.sending ? "active" : ""}">${state.sending ? "执行中" : "待命"}</span>
-              </div>
-              <div class="execution-progress">
-                <div>
-                  <span>${state.sending ? "本次回复进度" : "当前项目进度"}</span>
-                  <strong data-project-progress-value>${progress}%</strong>
-                </div>
-                <div class="execution-progress-track"><i data-project-progress-fill style="width:${progress}%"></i></div>
-                <p data-project-stage-label>${escapeHtml(currentStage)}</p>
-              </div>
-              <div class="ai-activity-list" id="ai-activity-list">
-                ${renderActivities()}
-              </div>
-              <div class="execution-log-title">
-                <span>${icon("terminal", "icon-sm")}真实执行记录</span>
-                <small>动作摘要与命令结果</small>
-              </div>
-              <div class="ai-execution-log" id="ai-execution-log" aria-live="polite">
-                ${renderExecutions()}
-              </div>
-            </aside>
           </div>
         </section>
       </main>
@@ -656,10 +785,6 @@ function render(options = {}) {
             previousScrollTop,
             Math.max(0, thread.scrollHeight - thread.clientHeight)
           );
-    }
-    const executionLog = document.querySelector("#ai-execution-log");
-    if (executionLog && state.executionAutoScroll) {
-      executionLog.scrollTop = executionLog.scrollHeight;
     }
   });
 }
@@ -776,7 +901,7 @@ function renderMessageAttachments(attachments = []) {
   `;
 }
 
-function renderMessage(message) {
+function renderMessage(message, index, messages) {
   if (message.role === "system") {
     return `
       <div class="system-message">
@@ -789,6 +914,9 @@ function renderMessage(message) {
   const isClient = message.role === "client";
   const isOwner = message.role === "owner";
   const isStreaming = message.id === state.streamingMessageId;
+  const text =
+    customerFacingText(message.text) ||
+    (isStreaming ? "正在读取你的需求并准备执行..." : "");
   return `
     <article class="project-message ${isClient ? "client" : isOwner ? "owner" : "assistant"} ${isStreaming ? "streaming" : ""}" data-message-id="${escapeHtml(message.id)}">
       <span class="message-avatar">${isClient ? "客" : isOwner ? "有" : "AI"}</span>
@@ -797,8 +925,9 @@ function renderMessage(message) {
           <strong>${escapeHtml(message.author || (isClient ? "客户" : "所想 AI 产品经理"))}</strong>
           <span>${formatDateTime(message.createdAt)}</span>
         </div>
-        <div class="message-bubble">${escapeHtml(customerFacingText(message.text))}${isStreaming ? `<span class="stream-cursor" aria-label="正在输出"></span>` : ""}</div>
+        <div class="message-bubble">${escapeHtml(text)}${isStreaming ? `<span class="stream-cursor" aria-label="正在输出"></span>` : ""}</div>
         ${renderMessageAttachments(message.attachments || [])}
+        ${renderMessageWorklog(message, index, messages, isStreaming)}
       </div>
     </article>
   `;
@@ -853,21 +982,56 @@ function updateExecutionPanel() {
     stageLabel.textContent =
       state.project.currentStage || "需求与方案梳理";
   }
-  const activityList = document.querySelector("#ai-activity-list");
-  if (activityList) activityList.innerHTML = renderActivities();
-  const executionLog = document.querySelector("#ai-execution-log");
-  if (executionLog) {
-    const followExecution =
-      state.executionAutoScroll ||
-      executionLog.scrollHeight - executionLog.scrollTop - executionLog.clientHeight < 36;
-    executionLog.innerHTML = renderExecutions();
-    if (followExecution) executionLog.scrollTop = executionLog.scrollHeight;
-  }
-  const live = document.querySelector(".execution-live");
-  if (live) {
-    live.textContent = state.sending ? "执行中" : "待命";
-    live.classList.toggle("active", state.sending);
-  }
+  document.querySelectorAll("[data-run-state-label]").forEach((node) => {
+    node.textContent = state.sending ? "AI 正在执行" : "当前项目进度";
+  });
+  document.querySelectorAll(".run-state").forEach((node) => {
+    node.classList.toggle("active", state.sending);
+  });
+
+  const messages = state.project?.messages || [];
+  document.querySelectorAll("[data-message-worklog]").forEach((node) => {
+    const messageId = node.dataset.messageWorklog;
+    const index = messages.findIndex((message) => message.id === messageId);
+    if (index < 0) return;
+    const message = messages[index];
+    const isStreaming = messageId === state.streamingMessageId;
+    const events = executionEventsForMessage(message, index, messages);
+    const status = executionState(events);
+    const openOutputIds = new Set(
+      Array.from(node.querySelectorAll(".worklog-output[open]"))
+        .map((item) => item.dataset.outputId)
+        .filter(Boolean)
+    );
+    node.classList.remove("waiting", "running", "done", "error");
+    node.classList.add(status);
+    node.classList.toggle(
+      "open",
+      worklogShouldOpen(message, isStreaming, messages)
+    );
+    const toggle = node.querySelector(".worklog-toggle");
+    toggle?.setAttribute(
+      "aria-expanded",
+      node.classList.contains("open") ? "true" : "false"
+    );
+    const statusIcon = node.querySelector(".worklog-status-icon");
+    if (statusIcon) statusIcon.innerHTML = icon("terminal", "icon-sm");
+    const summary = node.querySelector(".worklog-summary-copy");
+    if (summary) {
+      summary.innerHTML = `
+        <strong>${isStreaming ? "AI 工作过程" : "执行过程"}</strong>
+        <small>${escapeHtml(executionSummary(events))}</small>
+      `;
+    }
+    const body = node.querySelector(".worklog-body");
+    if (body) {
+      body.innerHTML = renderWorklogBody(message, index, messages, isStreaming);
+      body.querySelectorAll(".worklog-output").forEach((item) => {
+        item.open = openOutputIds.has(item.dataset.outputId);
+      });
+    }
+  });
+  hydrateIcons();
 }
 
 async function readStreamedReply(response, streamId) {
@@ -888,6 +1052,17 @@ async function readStreamedReply(response, streamId) {
       event = JSON.parse(cleanLine);
     } catch {
       throw new Error("AI 流式回复格式异常");
+    }
+
+    if (event.type === "start") {
+      const messages = state.project?.messages || [];
+      const streamMessage = messages.find((item) => item.id === streamId);
+      if (streamMessage) streamMessage.turnId = String(event.turnId || "");
+      const clientMessage = [...messages]
+        .reverse()
+        .find((item) => item.role === "client");
+      if (clientMessage) clientMessage.turnId = String(event.turnId || "");
+      return;
     }
 
     if (event.type === "delta") {
@@ -911,8 +1086,16 @@ async function readStreamedReply(response, streamId) {
     }
 
     if (event.type === "done") {
+      const previousStreamId = state.streamingMessageId;
+      const wasCollapsed = state.collapsedWorklogs.has(previousStreamId);
+      if (event.reply?.id) {
+        if (wasCollapsed) {
+          state.collapsedWorklogs.add(event.reply.id);
+        } else {
+          state.expandedWorklogs.add(event.reply.id);
+        }
+      }
       state.project = event.project;
-      state.executionAutoScroll = true;
       state.streamingMessageId = "";
       completed = true;
       mode = event.mode || mode;
@@ -966,7 +1149,6 @@ async function loadSession(silent = false) {
     if (!response.ok) throw new Error(result.error || "项目空间暂时无法打开");
     state.project = result.project;
     state.activities = idleActivities(state.project);
-    state.executionAutoScroll = true;
     state.account = result.account || null;
     state.aiConnected = Boolean(result.aiConnected);
     state.authenticated = true;
@@ -1013,7 +1195,6 @@ async function login(form) {
     if (!response.ok) throw new Error(result.error || "账号或密码不正确");
     state.project = result.project;
     state.activities = idleActivities(state.project);
-    state.executionAutoScroll = true;
     state.account = result.account || { username };
     state.aiConnected = Boolean(result.aiConnected);
     state.authenticated = true;
@@ -1063,7 +1244,6 @@ async function sendMessage(form) {
 
   state.sending = true;
   state.followStream = true;
-  state.executionAutoScroll = true;
   state.activities = streamActivities();
   const streamId = `stream-${Date.now()}`;
   state.streamingMessageId = streamId;
@@ -1256,7 +1436,8 @@ async function submitFeedback(form) {
 function resetConversationView() {
   state.activities = idleActivities(state.project);
   state.followStream = true;
-  state.executionAutoScroll = true;
+  state.expandedWorklogs.clear();
+  state.collapsedWorklogs.clear();
   state.streamingMessageId = "";
 }
 
@@ -1329,6 +1510,22 @@ document.addEventListener("click", (event) => {
   const actionNode = event.target.closest("[data-action]");
   if (!actionNode) return;
   const { action } = actionNode.dataset;
+  if (action === "toggle-worklog") {
+    const worklog = actionNode.closest("[data-message-worklog]");
+    const worklogId = actionNode.dataset.worklogId;
+    if (!worklog || !worklogId) return;
+    const willOpen = !worklog.classList.contains("open");
+    worklog.classList.toggle("open", willOpen);
+    actionNode.setAttribute("aria-expanded", willOpen ? "true" : "false");
+    if (willOpen) {
+      state.collapsedWorklogs.delete(worklogId);
+      state.expandedWorklogs.add(worklogId);
+    } else {
+      state.expandedWorklogs.delete(worklogId);
+      state.collapsedWorklogs.add(worklogId);
+    }
+    return;
+  }
   if (action === "reload") loadSession();
   if (action === "logout") logout();
   if (action === "new-conversation") createConversation();
@@ -1407,10 +1604,6 @@ document.addEventListener(
     if (state.sending && event.target.id === "message-thread") {
       state.followStream = isThreadNearBottom(event.target);
     }
-    if (event.target.id === "ai-execution-log") {
-      state.executionAutoScroll =
-        event.target.scrollHeight - event.target.scrollTop - event.target.clientHeight < 36;
-    }
   },
   true
 );
@@ -1421,9 +1614,6 @@ document.addEventListener(
     if (event.deltaY >= 0) return;
     if (event.target.closest("#message-thread")) {
       state.followStream = false;
-    }
-    if (event.target.closest("#ai-execution-log")) {
-      state.executionAutoScroll = false;
     }
   },
   { capture: true, passive: true }

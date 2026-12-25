@@ -5,6 +5,7 @@ import { extname, join, resolve, sep } from "node:path";
 const projectIdPattern = /^[A-Za-z0-9_-]{1,80}$/;
 const fileIdPattern = /^[a-f0-9]{32}$/;
 const conversationIdPattern = /^conv-[A-Za-z0-9-]{8,100}$/;
+const turnIdPattern = /^turn-[A-Za-z0-9-]{8,100}$/;
 
 const textExtensions = new Set([
   ".txt",
@@ -459,9 +460,11 @@ export async function findProjectByToken(projectsDir, state, token) {
 
 export async function appendProjectMessage(projectsDir, project, message) {
   const conversation = ensureProjectConversation(project, message.conversationId);
+  const turnId = String(message.turnId || "");
   const nextMessage = {
     id: message.id || randomUUID(),
     conversationId: conversation.id,
+    turnId: turnIdPattern.test(turnId) ? turnId : "",
     role: message.role,
     author: String(message.author || "").slice(0, 80),
     text: String(message.text || "").slice(0, 12_000),

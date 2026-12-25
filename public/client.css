@@ -710,16 +710,17 @@ a {
 }
 
 .chat-body {
-  display: grid;
+  display: flex;
   flex: 1;
-  grid-template-columns: minmax(0, 1fr) 300px;
   min-height: 0;
   overflow: hidden;
 }
 
 .conversation-pane {
   display: flex;
+  flex: 1;
   flex-direction: column;
+  height: 100%;
   min-height: 0;
   min-width: 0;
 }
@@ -801,6 +802,81 @@ a {
   padding: 6px 9px;
 }
 
+.run-state {
+  background: #fbfcf9;
+  border-bottom: 1px solid var(--line);
+  padding: 8px 15px 9px;
+}
+
+.run-state-row {
+  align-items: center;
+  display: grid;
+  gap: 10px;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+}
+
+.run-state-title {
+  align-items: center;
+  color: #34423c;
+  display: inline-flex;
+  font-size: 9px;
+  font-weight: 800;
+  gap: 6px;
+}
+
+.run-state-title i {
+  background: #8b9a93;
+  border-radius: 50%;
+  height: 6px;
+  width: 6px;
+}
+
+.run-state.active .run-state-title i {
+  animation: run-state-pulse 1.25s infinite ease-in-out;
+  background: var(--teal);
+}
+
+.run-state-row > strong {
+  color: var(--muted);
+  font-size: 9px;
+  font-weight: 600;
+  min-width: 0;
+  overflow: hidden;
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.run-state-percent {
+  color: #58655f;
+  font-family: var(--mono);
+  font-size: 8px;
+  min-width: 30px;
+  text-align: right;
+}
+
+.run-state-track {
+  background: #e6ebe7;
+  border-radius: 99px;
+  height: 3px;
+  margin-top: 7px;
+  overflow: hidden;
+}
+
+.run-state-track i {
+  background: linear-gradient(90deg, var(--teal), #d0a83e);
+  border-radius: inherit;
+  display: block;
+  height: 100%;
+  transition: width 180ms ease;
+}
+
+@keyframes run-state-pulse {
+  50% {
+    box-shadow: 0 0 0 4px rgba(44, 136, 112, 0.13);
+  }
+}
+
 .message-thread {
   display: flex;
   flex: 1;
@@ -854,6 +930,11 @@ a {
   max-width: 84%;
 }
 
+.project-message.assistant,
+.project-message.owner {
+  max-width: min(92%, 780px);
+}
+
 .project-message.client {
   align-self: flex-end;
   flex-direction: row-reverse;
@@ -885,6 +966,7 @@ a {
 
 .message-content {
   min-width: 0;
+  width: 100%;
 }
 
 .message-meta {
@@ -1035,6 +1117,309 @@ a {
   flex-wrap: wrap;
   gap: 7px;
   padding: 8px 10px;
+}
+
+.message-worklog {
+  background: #fbfcfa;
+  border: 1px solid #dfe6e1;
+  border-radius: 7px;
+  margin-top: 8px;
+  max-width: 650px;
+  overflow: hidden;
+}
+
+.worklog-toggle {
+  align-items: center;
+  background: transparent;
+  border: 0;
+  color: inherit;
+  cursor: pointer;
+  display: flex;
+  font: inherit;
+  gap: 9px;
+  padding: 8px 10px;
+  text-align: left;
+  width: 100%;
+}
+
+.worklog-toggle:hover {
+  background: #f4f7f4;
+}
+
+.worklog-status-icon {
+  align-items: center;
+  background: #e8eee9;
+  border-radius: 6px;
+  color: #496159;
+  display: inline-flex;
+  flex: 0 0 28px;
+  height: 28px;
+  justify-content: center;
+}
+
+.message-worklog.running .worklog-status-icon {
+  background: #e5f2ec;
+  color: var(--teal);
+}
+
+.message-worklog.error .worklog-status-icon {
+  background: #fff0e9;
+  color: #b6553b;
+}
+
+.worklog-summary-copy {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.worklog-summary-copy strong {
+  color: #34443d;
+  font-size: 9px;
+}
+
+.worklog-summary-copy small {
+  color: #75827c;
+  font-size: 8px;
+  margin-top: 2px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.worklog-chevron {
+  color: #809089;
+  display: inline-flex;
+  transition: transform 160ms ease;
+}
+
+.message-worklog.open .worklog-chevron {
+  transform: rotate(180deg);
+}
+
+.worklog-body {
+  border-top: 1px solid #e8ece9;
+  display: none;
+}
+
+.message-worklog.open .worklog-body {
+  display: block;
+}
+
+.worklog-activities {
+  border-bottom: 1px solid #e8ece9;
+  display: grid;
+  gap: 7px;
+  padding: 9px 10px;
+}
+
+.worklog-activity {
+  align-items: flex-start;
+  display: grid;
+  gap: 7px;
+  grid-template-columns: 7px minmax(0, 1fr);
+}
+
+.worklog-activity > span {
+  background: #b4c1bb;
+  border-radius: 50%;
+  height: 7px;
+  margin-top: 3px;
+  width: 7px;
+}
+
+.worklog-activity.running > span {
+  animation: run-state-pulse 1.25s infinite ease-in-out;
+  background: var(--teal);
+}
+
+.worklog-activity.done > span {
+  background: #45a886;
+}
+
+.worklog-activity.error > span {
+  background: #bf624b;
+}
+
+.worklog-activity strong,
+.worklog-activity small {
+  display: block;
+}
+
+.worklog-activity strong {
+  color: #405149;
+  font-size: 8px;
+}
+
+.worklog-activity small {
+  color: #7f8c86;
+  font-size: 7px;
+  line-height: 1.5;
+  margin-top: 2px;
+}
+
+.worklog-timeline {
+  padding: 4px 10px 9px;
+}
+
+.worklog-event {
+  display: grid;
+  gap: 8px;
+  grid-template-columns: 23px minmax(0, 1fr);
+  padding: 8px 0;
+  position: relative;
+}
+
+.worklog-event:not(:last-child)::before {
+  background: #dce4df;
+  bottom: -4px;
+  content: "";
+  left: 10px;
+  position: absolute;
+  top: 29px;
+  width: 1px;
+}
+
+.worklog-event-marker {
+  align-items: center;
+  background: #edf1ee;
+  border: 2px solid #fbfcfa;
+  border-radius: 50%;
+  color: #5e7168;
+  display: inline-flex;
+  height: 22px;
+  justify-content: center;
+  position: relative;
+  width: 22px;
+  z-index: 1;
+}
+
+.worklog-event.running .worklog-event-marker {
+  background: #e1f1eb;
+  color: var(--teal);
+}
+
+.worklog-event.error .worklog-event-marker {
+  background: #fff0e9;
+  color: #b6553b;
+}
+
+.worklog-event-main {
+  min-width: 0;
+}
+
+.worklog-event-head {
+  align-items: center;
+  display: flex;
+  gap: 6px;
+}
+
+.worklog-kind {
+  background: #eef1ef;
+  border-radius: 3px;
+  color: #718078;
+  flex: 0 0 auto;
+  font-size: 6px;
+  font-weight: 800;
+  padding: 2px 4px;
+}
+
+.worklog-event-head strong {
+  color: #405149;
+  flex: 1;
+  font-size: 8px;
+  min-width: 0;
+}
+
+.worklog-event-head time {
+  color: #8b9891;
+  flex: 0 0 auto;
+  font-family: var(--mono);
+  font-size: 6px;
+}
+
+.worklog-event p {
+  color: #78857f;
+  font-size: 7px;
+  line-height: 1.55;
+  margin-top: 3px;
+}
+
+.worklog-command,
+.worklog-output pre {
+  background: #15241f;
+  border: 1px solid #263b34;
+  border-radius: 5px;
+  color: #c1d3ca;
+  display: block;
+  font-family: var(--mono);
+  font-size: 7px;
+  line-height: 1.55;
+  margin-top: 5px;
+  overflow-wrap: anywhere;
+  padding: 6px 7px;
+  white-space: pre-wrap;
+}
+
+.worklog-command span {
+  color: #66c8a5;
+}
+
+.worklog-output {
+  margin-top: 5px;
+}
+
+.worklog-output summary {
+  color: #6d7c75;
+  cursor: pointer;
+  font-size: 7px;
+  font-weight: 700;
+  list-style: none;
+  width: fit-content;
+}
+
+.worklog-output summary::-webkit-details-marker {
+  display: none;
+}
+
+.worklog-output summary::before {
+  content: "›";
+  display: inline-block;
+  margin-right: 4px;
+  transform: translateY(-1px);
+}
+
+.worklog-output[open] summary::before {
+  transform: rotate(90deg) translateX(-1px);
+}
+
+.worklog-output pre {
+  color: #8fa79c;
+  margin-bottom: 0;
+  max-height: 180px;
+  overflow: auto;
+  scrollbar-width: thin;
+}
+
+.worklog-empty {
+  align-items: center;
+  color: #7b8982;
+  display: flex;
+  font-size: 8px;
+  gap: 7px;
+  padding: 11px 12px;
+}
+
+.worklog-spinner {
+  animation: worklog-spin 1.1s linear infinite;
+  color: var(--teal);
+}
+
+@keyframes worklog-spin {
+  to {
+    transform: rotate(360deg);
+  }
 }
 
 .ai-execution-panel {
@@ -1861,7 +2246,7 @@ a {
   }
 
   .chat-body {
-    grid-template-columns: minmax(0, 1fr) 270px;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 
@@ -1887,7 +2272,7 @@ a {
   }
 
   .chat-body {
-    grid-template-columns: minmax(0, 1fr) 218px;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 
@@ -1983,34 +2368,20 @@ a {
   }
 
   .chat-body {
-    grid-template-columns: 1fr;
-    grid-template-rows: minmax(300px, 1fr) clamp(180px, 28dvh, 230px);
+    display: flex;
+    min-height: 0;
   }
 
-  .ai-execution-panel {
-    border-left: 0;
-    border-top: 1px solid #263b34;
+  .run-state {
+    padding: 7px 12px 8px;
   }
 
-  .execution-head {
-    min-height: 36px;
-    padding: 6px 9px;
+  .run-state-row {
+    gap: 7px;
   }
 
-  .execution-progress {
-    padding: 7px 9px;
-  }
-
-  .execution-progress p {
-    display: none;
-  }
-
-  .ai-activity-list {
-    display: none;
-  }
-
-  .execution-log-title {
-    padding: 6px 9px;
+  .run-state-row > strong {
+    text-align: left;
   }
 
   .message-thread {

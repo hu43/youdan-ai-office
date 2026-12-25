@@ -15,6 +15,7 @@ import {
 } from "./project-store.mjs";
 import {
   createProjectExecutionRecorder,
+  ensureProjectWorkspace,
   publicExecutionEvent,
   readProjectPrototype,
   validateProjectWorkspace,
@@ -31,6 +32,7 @@ import {
   verifyClientSession
 } from "./client-auth.mjs";
 import { loadProviderEnvironment } from "./ai-provider.mjs";
+import { runCodexProjectTask } from "./codex-runner.mjs";
 
 const rootDir = fileURLToPath(new URL(".", import.meta.url));
 const publicDir = join(rootDir, "public");
@@ -394,6 +396,8 @@ function publicProject(project) {
       ),
     messages: activeMessages.slice(-160).map((message) => ({
       id: message.id,
+      turnId: message.turnId || "",
+      conversationId: message.conversationId,
       role: message.role,
       author: message.author,
       text:
@@ -476,16 +480,42 @@ async function emitChunkedReply(text, onDelta) {
   }
 }
 
-function shouldGeneratePrototype(message) {
+function shouldGeneratePrototype(message, project = {}) {
   const value = String(message || "");
-  return (
+  const readOnlyIntent =
+    /(?:只读|仅确认|仅查看|只看|不要修改|别修改|不要改|别改|不要动文件|别动文件|不要写入|别写入|先不要动|先别动|无需修改|不用修改)/i.test(
+      value
+    );
+  if (readOnlyIntent) return false;
+
+  const directImplementation =
     /(?:开始|动手|直接|现在|马上|立刻|继续).{0,10}(?:做|实现|开发|写|完成|落地)/.test(value) ||
     /(?:帮我|给我|你来做|由你).{0,8}(?:做|实现|开发|写|完成|修改|优化|修复)/.test(value) ||
     /(?:把|将).{1,80}(?:改成|改为|换成|调整为|新增|增加|删掉|移除)/.test(value) ||
     /(?:发|给|交付|打包|下载).{0,10}文件/.test(value) ||
     /文件.{0,10}(?:发|给|交付|下载|打开)/.test(value) ||
-    /(?:可以直接用|开箱即用|成品|可下载|要附件)/.test(value)
-  );
+    /(?:可以直接用|开箱即用|成品|可下载|要附件)/.test(value);
+  if (directImplementation) return true;
+
+  const consultation =
+    /(?:多少钱|价格|报价|预算|费用|付款|周期|多久|能做吗|可以做吗|可行吗|怎么收费)/.test(
+      value
+    );
+  const changeCue =
+    /(?:改|换|调|加|删|优化|修复|美化|升级|新增|增加|移除|固定|保留|使用|风格|配色|颜色|文案|标题|按钮|动画|效果|交互|布局|字体|图标|背景|声音|速度|反馈|逻辑|功能|华丽|简洁|高级|土|丑|好看|炸裂|圣诞|雪|银色|蓝色)/i.test(
+      value
+    );
+
+  if (project.preview?.available && changeCue && !consultation) return true;
+  if (
+    project.preview?.available &&
+    /(?:更|再|把|将|这个|这一版|页面|成品|爱心|祝福语|按钮|截图|视频).{0,100}(?:改|换|调|加|删|优化|修复|美化|升级)/.test(
+      value
+    )
+  ) {
+    return true;
+  }
+  return false;
 }
 
 function customerSafeReply(value) {
@@ -559,7 +589,218 @@ function aiConversationContext(project, conversation) {
     .join("\n\n");
 }
 
-async function generateProjectPrototype({
+function codexImplementationPrompt({
+  project,
+  conversation,
+  customerMessage,
+  previousHtml
+}) {
+  const conversationHistory = aiConversationContext(project, conversation);
+  return `你是「所想软件」派驻当前客户项目的 Codex 工程师。你必须真正修改文件并完成本轮任务，不能只给建议或代码片段。
+
+当前工作目录就是这位客户独占的项目工作区。你只能读取和修改当前工作目录中的文件。
+
+不可越过的安全边界：
+- 不得读取上级目录、其他客户项目、平台源码、work 目录、.env、provider.env、账号、cookie、session 或任何密钥。
+- 不得联网搜索、安装依赖、启动服务器、启动长期后台进程或执行 git 操作。
+- 只能为了完成本轮客户需求而修改当前工作区，尤其是 index.html。
+- 不要向客户询问非必要信息。需求有歧义时，选择最保守、最符合当前对话的实现。
+
+本轮客户原话：
+${String(customerMessage || "").slice(0, 6000)}
+
+当前 AI 对话：
+${conversationHistory || "暂无"}
+
+项目背景（仅作辅助，旧背景不能覆盖客户本轮原话）：
+- 项目名称：${project.serviceName || "未命名"}
+- 项目说明：${clientSafeBrief(project.brief)}
+
+现有成品：
+${previousHtml ? "工作区已有 index.html。必须先读取它，在保留可用内容和交互的基础上完成本轮修改。" : "工作区还没有 index.html。请直接创建完整成品。"}
+
+交付标准：
+- 最终必须保留一个完整、可直接双击打开的 index.html。
+- 页面需要真正可操作；按钮、输入、反馈、数据保存和核心流程不能是占位内容。
+- 需要视觉表现时，直接使用内联 CSS、内联 JavaScript、内联 SVG 或 Canvas 做出效果，不得说无法生成图片。
+- 手机和电脑都要正常显示，不能横向溢出，触控区域要清楚。
+- 不引用外部 CDN、字体、图片、脚本或接口；需要数据时使用 localStorage。
+- 保持单文件实现，避免无关文件。完成后自己读取 index.html 检查结构，并停止。
+- 最终回复只用一两句话概括你实际完成了什么，不要粘贴源码。`;
+}
+
+async function generateProjectPrototypeWithCodex({
+  project,
+  conversationId,
+  customerMessage,
+  execution,
+  onActivity
+}) {
+  const conversation = ensureProjectConversation(project, conversationId);
+  const previousHtml = await readProjectPrototype(projectsDir, project.id);
+  const workspaceDir = await ensureProjectWorkspace(projectsDir, project.id);
+  const prompt = codexImplementationPrompt({
+    project,
+    conversation,
+    customerMessage,
+    previousHtml
+  });
+
+  await execution.write({
+    kind: "thought",
+    label: "Codex 工程师接收本轮修改",
+    detail:
+      "客户这次提出的是成品变更。Codex 会先读取现有文件，再在工作区内执行真实修改。",
+    progress: 10
+  });
+
+  const sessionEvent = await execution.start({
+    kind: "command",
+    label: "启动本机 Codex 工程师",
+    detail: "在客户项目独立工作区内运行真实 Codex CLI",
+    command: `codex exec --sandbox workspace-write --cd ${project.id}/workspace`,
+    progress: 12
+  });
+  const result = await runCodexProjectTask({
+    workspaceDir,
+    prompt,
+    execution,
+    onActivity
+  });
+  await execution.finish(sessionEvent, {
+    status: result.ok ? "done" : "error",
+    detail: result.ok
+      ? "Codex 工程师会话执行完成"
+      : "Codex 本轮没有稳定完成，准备切换备用链路",
+    output: result.ok
+      ? `commands ${result.commandCount}`
+      : String(result.reason || "Codex 未完成").slice(0, 300),
+    progress: result.ok ? 84 : 24
+  });
+
+  if (!result.ok) {
+    const currentHtml = await readProjectPrototype(projectsDir, project.id);
+    if (previousHtml && currentHtml && currentHtml !== previousHtml) {
+      await writeProjectPrototype(projectsDir, project.id, previousHtml);
+    }
+    return {
+      ok: false,
+      code: result.code || "codex_failed",
+      reason:
+        result.code === "codex_unavailable"
+          ? "本机 Codex 工程师当前不可用"
+          : "Codex 工程师本轮未完成"
+    };
+  }
+
+  const html = await readProjectPrototype(projectsDir, project.id);
+  const completeHtml =
+    html.length >= 500 && /<html[\s>]/i.test(html) && /<\/html>/i.test(html);
+  if (!completeHtml || html === previousHtml) {
+    if (previousHtml && html !== previousHtml) {
+      await writeProjectPrototype(projectsDir, project.id, previousHtml);
+    }
+    await execution.write({
+      kind: "verify",
+      label: "Codex 成果检查未通过",
+      detail: completeHtml
+        ? "没有检测到实际成品变化，本轮不会标记为完成。"
+        : "工作区里没有形成完整 index.html，本轮不会标记为完成。",
+      status: "error",
+      progress: 36
+    });
+    return {
+      ok: false,
+      code: "codex_incomplete",
+      reason: "Codex 没有形成完整的新成品"
+    };
+  }
+
+  const verifyEvent = await execution.start({
+    kind: "verify",
+    label: "运行本地结构校验",
+    detail: "检查 Codex 修改后的 HTML 结构、大小和外部资源限制",
+    command: `node tools/validate-workspace.mjs ${project.id}/workspace`,
+    progress: 88
+  });
+  let validation;
+  try {
+    validation = await validateProjectWorkspace({
+      rootDir,
+      projectsDir,
+      projectId: project.id
+    });
+  } catch (error) {
+    await execution.finish(verifyEvent, {
+      status: "error",
+      detail: "Codex 修改后的成品没有通过本地校验，准备切换备用链路",
+      output: "validation failed",
+      progress: 36
+    });
+    if (previousHtml && html !== previousHtml) {
+      await writeProjectPrototype(projectsDir, project.id, previousHtml);
+    }
+    return {
+      ok: false,
+      code: "codex_validation_failed",
+      reason: "Codex 修改后的成品没有通过校验"
+    };
+  }
+  await execution.finish(verifyEvent, {
+    status: "done",
+    detail: "Codex 修改后的成品通过本地校验",
+    output: validation.output,
+    progress: 94
+  });
+
+  project.preview = {
+    available: true,
+    version: String(Date.now()),
+    updatedAt: new Date().toISOString()
+  };
+  project.currentStage = "Codex 已完成本次修改，可直接查看和验收";
+  project.progressPercent = Math.max(Number(project.progressPercent || 0), 94);
+  await saveProject(projectsDir, project);
+  onActivity?.({
+    id: "implementation",
+    label: "Codex 已完成本次修改",
+    status: "done",
+    detail: "成品已真实写入并通过结构校验，可以打开、下载和继续修改",
+    progress: 94
+  });
+
+  return {
+    ok: true,
+    engine: "codex",
+    validation,
+    html,
+    written: {
+      relativePath: `${project.id}/workspace/index.html`,
+      bytes: Buffer.byteLength(html)
+    },
+    title:
+      cleanDeliverableName(html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1]) ||
+      "Codex 成品"
+  };
+}
+
+async function generateProjectPrototype(args) {
+  const codexResult = await generateProjectPrototypeWithCodex(args);
+  if (codexResult.ok) return codexResult;
+
+  if (!process.env.OPENAI_API_KEY) return codexResult;
+  await args.execution.write({
+    kind: "system",
+    label: "切换备用 AI 工程师",
+    detail:
+      "Codex 本轮未稳定完成，系统自动切换到备用生成链路；只有通过校验的文件才会交付。",
+    status: "done",
+    progress: 24
+  });
+  return generateProjectPrototypeWithModel(args);
+}
+
+async function generateProjectPrototypeWithModel({
   project,
   conversationId,
   customerMessage,
@@ -826,6 +1067,7 @@ ${fileContext}
     });
     return {
       ok: true,
+      engine: "model",
       written,
       validation,
       html,
@@ -1423,12 +1665,14 @@ const server = createServer(async (request, response) => {
         return;
       }
       const { project } = client;
+      const turnId = `turn-${randomUUID()}`;
       const conversation = setActiveProjectConversation(
         project,
         payload.conversationId
       );
       await appendProjectMessage(projectsDir, project, {
         conversationId: conversation.id,
+        turnId,
         role: "client",
         author: project.client || "客户",
         text: message
@@ -1452,15 +1696,15 @@ const server = createServer(async (request, response) => {
         projectsDir,
         project,
         conversationId: conversation.id,
+        turnId,
         onEvent: (event) => {
           sendEvent({ type: "execution", execution: event });
         }
       });
 
-      sendEvent({ type: "start" });
+      sendEvent({ type: "start", turnId });
       try {
-        const wantsPrototype =
-          Boolean(process.env.OPENAI_API_KEY) && shouldGeneratePrototype(message);
+        const wantsPrototype = shouldGeneratePrototype(message, project);
         if (wantsPrototype) {
           await execution.write({
             kind: "thought",
@@ -1518,11 +1762,16 @@ const server = createServer(async (request, response) => {
               fileId: deliverable.id
             };
             await saveProject(projectsDir, project);
+            const engineerLabel =
+              buildResult.engine === "codex"
+                ? "Codex 工程师"
+                : "网页 AI 工程师";
             reply = await appendProjectMessage(projectsDir, project, {
               conversationId: conversation.id,
+              turnId,
               role: "assistant",
               author: "所想 AI 产品经理",
-              text: `${buildResult.title}已经由网页 AI 工程师完成，文件在下面。可以立即打开使用，也可以下载保存。`,
+              text: `${buildResult.title}已经由${engineerLabel}完成，文件在下面。可以立即打开使用，也可以下载保存。`,
               attachments: [deliverable.id]
             });
             await execution.write({
@@ -1540,6 +1789,7 @@ const server = createServer(async (request, response) => {
             );
             reply = await appendProjectMessage(projectsDir, project, {
               conversationId: conversation.id,
+              turnId,
               role: "assistant",
               author: "所想 AI 产品经理",
               text: `这一版还没有生成成功：${buildResult.reason || "请补充一点关键需求后再试"}。执行终端保留了真实记录，不会把未完成的结果当成已完成。`
@@ -1568,6 +1818,7 @@ const server = createServer(async (request, response) => {
           });
           reply = await appendProjectMessage(projectsDir, project, {
             conversationId: conversation.id,
+            turnId,
             role: "assistant",
             author: "所想 AI 产品经理",
             text: replyText,
@@ -1611,6 +1862,7 @@ const server = createServer(async (request, response) => {
         });
         const reply = await appendProjectMessage(projectsDir, project, {
           conversationId: conversation.id,
+          turnId,
           role: "assistant",
           author: "所想 AI 产品经理",
           text: maintenanceReply

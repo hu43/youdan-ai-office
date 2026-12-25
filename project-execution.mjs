@@ -25,6 +25,7 @@ function publicEvent(event) {
   return {
     id: event.id,
     conversationId: event.conversationId || "",
+    turnId: event.turnId || "",
     kind: event.kind,
     label: event.label,
     detail: event.detail,
@@ -160,6 +161,7 @@ export function createProjectExecutionRecorder({
   projectsDir,
   project,
   conversationId = "",
+  turnId = "",
   onEvent
 }) {
   async function persist(event) {
@@ -178,6 +180,7 @@ export function createProjectExecutionRecorder({
     const event = {
       id: `exec-${Date.now().toString(36)}-${randomUUID().slice(0, 8)}`,
       conversationId: String(conversationId || project.activeConversationId || ""),
+      turnId: String(turnId || ""),
       kind,
       label: cleanText(input.label || "执行项目操作", 100),
       detail: cleanText(input.detail || "", 600),
@@ -239,6 +242,10 @@ export function createProjectExecutionRecorder({
   }
 
   return { start, finish, update, write };
+}
+
+export async function ensureProjectWorkspace(projectsDir, projectId) {
+  return workspaceRootForProject(projectsDir, projectId, { create: true });
 }
 
 export async function writeProjectPrototype(projectsDir, projectId, html) {
