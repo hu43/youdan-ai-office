@@ -41,8 +41,8 @@ const clientAccountsPath = join(dataDir, "client-accounts.json");
 const adminAccountPath = join(dataDir, "admin-account.json");
 const adminSessionSecretPath = join(dataDir, "admin-session.secret");
 const port = Number(process.env.PORT || 4173);
-const defaultAiBaseUrl = "http://127.0.0.1:3425/v1";
-const defaultAiModel = "deveco/DeepSeek-V4.1-Flash-1214";
+const defaultAiBaseUrl = "https://api.openai.com/v1";
+const defaultAiModel = "gpt-4.1-mini";
 const loginRequestWindows = new Map();
 
 await loadProviderEnvironment(rootDir);

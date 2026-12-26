@@ -6,9 +6,14 @@ $stdoutPath = Join-Path $PSScriptRoot "admin-server.log"
 $stderrPath = Join-Path $PSScriptRoot "admin-server.err"
 $pidPath = Join-Path $PSScriptRoot "admin-server.pid"
 
-Get-Content $envPath | ForEach-Object {
-  if ($_ -match "^\s*([^#][^=]*)=(.*)$") {
-    [Environment]::SetEnvironmentVariable($matches[1].Trim(), $matches[2].Trim(), "Process")
+if (Test-Path -LiteralPath $envPath) {
+  Get-Content -LiteralPath $envPath | ForEach-Object {
+    if ($_ -match "^\s*([^#][^=]*)=(.*)$") {
+      $key = $matches[1].Trim()
+      if (-not [Environment]::GetEnvironmentVariable($key, "Process")) {
+        [Environment]::SetEnvironmentVariable($key, $matches[2].Trim(), "Process")
+      }
+    }
   }
 }
 

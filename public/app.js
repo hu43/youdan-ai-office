@@ -2543,8 +2543,8 @@ function openAiInfoModal() {
         <div style="font-size:12px;line-height:1.75;color:#4f5954">
           <p>在 PowerShell 中设置环境变量后重新启动服务。Key 只放在本机环境中，不写进网页：</p>
           <pre style="background:#f8f6ef;border:1px solid #deddd4;border-radius:6px;padding:12px;overflow:auto;font-size:11px">$env:OPENAI_API_KEY="你的 Key"
-$env:OPENAI_BASE_URL="http://127.0.0.1:3425/v1"
-$env:OPENAI_MODEL="deveco/DeepSeek-V4.1-Flash-1214"
+$env:OPENAI_BASE_URL="https://api.openai.com/v1"
+$env:OPENAI_MODEL="gpt-4.1-mini"
 node server.mjs</pre>
           <p>当前状态：<strong>${aiConfigured ? "真实 AI 已连接" : "本地业务助手"}</strong></p>
           <p style="margin-top:10px">所有报价、收款与对外承诺仍需要人工确认。系统不会自动发邮件、自动收款或替你承诺档期。</p>

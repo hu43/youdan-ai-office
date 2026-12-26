@@ -52,8 +52,8 @@ const previewOrigin = new URL(
   process.env.PREVIEW_ORIGIN || `http://127.0.0.1:${port}`
 ).origin;
 const previewHost = new URL(previewOrigin).host.toLowerCase();
-const defaultAiBaseUrl = "http://127.0.0.1:3425/v1";
-const defaultAiModel = "deveco/DeepSeek-V4.1-Flash-1214";
+const defaultAiBaseUrl = "https://api.openai.com/v1";
+const defaultAiModel = "gpt-4.1-mini";
 const maintenanceReply = "系统维护中，请联系管理员。";
 const directResponseTemplateOptions = {
   chat_template_kwargs: {
@@ -63,6 +63,22 @@ const directResponseTemplateOptions = {
 };
 
 await loadProviderEnvironment(rootDir);
+
+function providerRequestOptions(baseUrl) {
+  const configured = String(process.env.OPENAI_DISABLE_THINKING || "")
+    .trim()
+    .toLowerCase();
+  let disableThinking = ["1", "true", "yes", "on"].includes(configured);
+  if (!configured) {
+    try {
+      const host = new URL(baseUrl).hostname.toLowerCase();
+      disableThinking = ["localhost", "127.0.0.1", "::1", "[::1]"].includes(host);
+    } catch {
+      disableThinking = false;
+    }
+  }
+  return disableThinking ? directResponseTemplateOptions : {};
+}
 
 const mimeTypes = {
   ".html": "text/html; charset=utf-8",
@@ -1084,7 +1100,7 @@ ${fileContext}
           },
           signal: AbortSignal.timeout(600_000),
           body: JSON.stringify({
-            ...directResponseTemplateOptions,
+            ...providerRequestOptions(baseUrl),
             model,
             temperature: 0.25,
             stream: true,
@@ -1201,7 +1217,7 @@ ${fileContext}
             },
             signal: AbortSignal.timeout(600_000),
             body: JSON.stringify({
-              ...directResponseTemplateOptions,
+              ...providerRequestOptions(baseUrl),
               model,
               temperature: 0.15,
               stream: true,
@@ -1530,7 +1546,7 @@ ${fileContext}`;
     },
     signal: AbortSignal.timeout(90_000),
     body: JSON.stringify({
-      ...directResponseTemplateOptions,
+      ...providerRequestOptions(baseUrl),
       model,
       temperature: 0.35,
       stream: true,
