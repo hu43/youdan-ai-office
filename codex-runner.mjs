@@ -5,8 +5,25 @@ import { join, resolve } from "node:path";
 
 const defaultTimeoutMs = Math.max(
   60_000,
-  Number(process.env.CODEX_RUNNER_TIMEOUT_MS || 8 * 60_000)
+  Number(process.env.CODEX_RUNNER_TIMEOUT_MS || 2 * 60_000)
 );
+const supportedEffortLevels = new Set([
+  "none",
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max",
+  "ultra",
+  "persistent"
+]);
+const configuredEffort = String(
+  process.env.CODEX_RUNNER_EFFORT || "low"
+).toLowerCase();
+const runnerEffort = supportedEffortLevels.has(configuredEffort)
+  ? configuredEffort
+  : "low";
 const executableName = process.platform === "win32" ? "codex.exe" : "codex";
 
 function cleanText(value, maxLength = 4000) {
@@ -174,11 +191,14 @@ export async function runCodexProjectTask({
     "workspace-write",
     "-C",
     workspaceDir,
+    "-c",
+    "sandbox_workspace_write.network_access=false",
     "exec",
+    "--effort",
+    runnerEffort,
     "--ephemeral",
     "--skip-git-repo-check",
     "--json",
-    "--ignore-user-config",
     "--ignore-rules",
     "--no-read-memories",
     "--web-search",
@@ -207,6 +227,7 @@ export async function runCodexProjectTask({
     let eventCount = 0;
     let commandCount = 0;
     let finalMessage = "";
+    let lastActivityAt = Date.now();
     const commandEvents = new Map();
     const startedAt = Date.now();
 
@@ -330,6 +351,7 @@ export async function runCodexProjectTask({
     };
 
     const handleJson = (payload) => {
+      lastActivityAt = Date.now();
       if (payload.type === "thread.started") {
         enqueue(async () => {
           await execution?.write({
@@ -415,6 +437,7 @@ export async function runCodexProjectTask({
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      clearInterval(heartbeatTimer);
       await eventQueue;
       resolvePromise({
         ...result,
@@ -439,6 +462,23 @@ export async function runCodexProjectTask({
       );
       child.kill();
     }, timeoutMs);
+    const heartbeatTimer = setInterval(() => {
+      if (settled || Date.now() - lastActivityAt < 25_000) return;
+      lastActivityAt = Date.now();
+      enqueue(() =>
+        execution?.write({
+          kind: "thought",
+          label: "Codex 正在生成下一步改动",
+          detail:
+            "模型仍在当前客户项目工作区内规划并编写文件，收到结果后会继续执行真实命令。",
+          status: "done",
+          progress: Math.min(
+            80,
+            24 + Math.floor((Date.now() - startedAt) / 30_000)
+          )
+        })
+      );
+    }, 10_000);
 
     child.stdout.on("data", (chunk) => {
       stdoutBuffer += chunk.toString("utf8");

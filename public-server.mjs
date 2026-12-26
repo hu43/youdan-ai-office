@@ -52,8 +52,8 @@ const previewOrigin = new URL(
   process.env.PREVIEW_ORIGIN || `http://127.0.0.1:${port}`
 ).origin;
 const previewHost = new URL(previewOrigin).host.toLowerCase();
-const defaultAiBaseUrl = "http://192.168.110.103:3425";
-const defaultAiModel = "deveco/DeepSeek-V4.1-Flash-1017";
+const defaultAiBaseUrl = "http://127.0.0.1:3425/v1";
+const defaultAiModel = "deveco/DeepSeek-V4.1-Flash-1214";
 const maintenanceReply = "系统维护中，请联系管理员。";
 const directResponseTemplateOptions = {
   chat_template_kwargs: {
@@ -542,6 +542,53 @@ async function readProviderTextStream(response, { onProgress } = {}) {
   return { generated, reasoning };
 }
 
+async function withExecutionHeartbeat({
+  execution,
+  event,
+  detail,
+  shouldSkip,
+  task,
+  intervalMs = 20_000
+}) {
+  if (!execution || !event) return task();
+  const startedAt = Date.now();
+  let finished = false;
+  let inflight = Promise.resolve();
+  let timer = null;
+
+  const schedule = () => {
+    timer = setTimeout(async () => {
+      if (finished) return;
+      if (!shouldSkip?.()) {
+        const elapsedSeconds = Math.max(
+          1,
+          Math.round((Date.now() - startedAt) / 1000)
+        );
+        inflight = execution
+          .update(event, { detail: detail(elapsedSeconds) })
+          .catch((error) => {
+            console.error(
+              "Execution heartbeat failed:",
+              error instanceof Error ? error.message : error
+            );
+          });
+        await inflight;
+      }
+      if (!finished) schedule();
+    }, intervalMs);
+    timer.unref?.();
+  };
+
+  schedule();
+  try {
+    return await task();
+  } finally {
+    finished = true;
+    if (timer) clearTimeout(timer);
+    await inflight;
+  }
+}
+
 function conversationHasBuildIntent(project, conversation) {
   const conversationId = String(conversation?.id || "");
   const recentClientMessages = (project?.messages || [])
@@ -611,7 +658,7 @@ function shouldGeneratePrototype(
   if (project.preview?.available && changeCue && !consultation) return true;
   if (
     conversationHasBuildIntent(project, conversation) &&
-    /(?:你写的啥|不是我要的|做错了|写错了|理解错了|重做|直接做|继续做|照着|像.*一样)/i.test(
+    /(?:你写的啥|不是我要的|做错了|写错了|理解错了|重做|直接做|继续(?:做|干|吧|就行)?|接着(?:做|来)?|往下(?:做|进行)?|照着|像.*一样)/i.test(
       value
     ) &&
     !consultation
@@ -737,6 +784,8 @@ ${previousHtml ? "工作区已有 index.html。必须先读取它，在保留可
 
 交付标准：
 - 最终必须保留一个完整、可直接双击打开的 index.html。
+- 必须使用 apply_patch 工具创建或修改 index.html，不要用 PowerShell here-string 或 Set-Content 写大段源码。
+- 文件较大时分成多次小补丁写入，每一步只完成一小段，确保执行过程持续可见并能快速校验。
 - 页面需要真正可操作；按钮、输入、反馈、数据保存和核心流程不能是占位内容。
 - 需要视觉表现时，直接使用内联 CSS、内联 JavaScript、内联 SVG 或 Canvas 做出效果，不得说无法生成图片。
 - 手机和电脑都要正常显示，不能横向溢出，触控区域要清楚。
@@ -1018,22 +1067,31 @@ ${fileContext}
       command: `POST /chat/completions  model=${model}  stream=true  mode=code-generation`,
       progress: 72
     });
-    const response = await fetch(`${baseUrl}/chat/completions`, {
-      method: "POST",
-      headers: {
-        Accept: "text/event-stream",
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${apiKey}`
-      },
-      signal: AbortSignal.timeout(600_000),
-      body: JSON.stringify({
-        ...directResponseTemplateOptions,
-        model,
-        temperature: 0.25,
-        stream: true,
-        max_tokens: 9000,
-        messages: [{ role: "user", content: prompt }]
-      })
+    let lastStreamActivityAt = Date.now();
+    const response = await withExecutionHeartbeat({
+      execution,
+      event: activeEvent,
+      detail: (seconds) =>
+        `模型仍在当前客户项目内编写成品，已等待约 ${seconds} 秒。完整成品通过校验后才会交付。`,
+      shouldSkip: () => Date.now() - lastStreamActivityAt < 15_000,
+      task: () =>
+        fetch(`${baseUrl}/chat/completions`, {
+          method: "POST",
+          headers: {
+            Accept: "text/event-stream",
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${apiKey}`
+          },
+          signal: AbortSignal.timeout(600_000),
+          body: JSON.stringify({
+            ...directResponseTemplateOptions,
+            model,
+            temperature: 0.25,
+            stream: true,
+            max_tokens: 9000,
+            messages: [{ role: "user", content: prompt }]
+          })
+        })
     });
     if (!response.ok) {
       const errorText = await response.text();
@@ -1066,17 +1124,27 @@ ${fileContext}
     let generated = "";
     let reasoning = "";
     let lastReportedBytes = 0;
-    const firstStream = await readProviderTextStream(response, {
-      onProgress: async (generatedBytes) => {
-        if (activeEvent && generatedBytes - lastReportedBytes >= 6000) {
-          lastReportedBytes = generatedBytes;
-          await execution.update(activeEvent, {
-            detail: "正在持续接收网页 AI 生成的成品代码",
-            output: `streamed ${generatedBytes} bytes`,
-            progress: Math.min(84, 80 + Math.floor(generatedBytes / 8000))
-          });
-        }
-      }
+    lastStreamActivityAt = Date.now();
+    const firstStream = await withExecutionHeartbeat({
+      execution,
+      event: activeEvent,
+      detail: (seconds) =>
+        `模型仍在持续生成成品代码，已等待约 ${seconds} 秒。目前尚未结束，完整成品通过校验后才会交付。`,
+      shouldSkip: () => Date.now() - lastStreamActivityAt < 15_000,
+      task: () =>
+        readProviderTextStream(response, {
+          onProgress: async (generatedBytes) => {
+            lastStreamActivityAt = Date.now();
+            if (activeEvent && generatedBytes - lastReportedBytes >= 6000) {
+              lastReportedBytes = generatedBytes;
+              await execution.update(activeEvent, {
+                detail: "正在持续接收网页 AI 生成的成品代码",
+                output: `streamed ${generatedBytes} bytes`,
+                progress: Math.min(84, 80 + Math.floor(generatedBytes / 8000))
+              });
+            }
+          }
+        })
     });
     generated = firstStream.generated;
     reasoning = firstStream.reasoning;
@@ -1116,31 +1184,40 @@ ${fileContext}
         progress: 85
       });
       let lastRetryReportedBytes = 0;
-      const retryResponse = await fetch(`${baseUrl}/chat/completions`, {
-        method: "POST",
-        headers: {
-          Accept: "text/event-stream",
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${apiKey}`
-        },
-        signal: AbortSignal.timeout(600_000),
-        body: JSON.stringify({
-          ...directResponseTemplateOptions,
-          model,
-          temperature: 0.15,
-          stream: true,
-          max_tokens: 16000,
-          messages: [
-            {
-              role: "user",
-              content: `${prompt}
+      lastStreamActivityAt = Date.now();
+      const retryResponse = await withExecutionHeartbeat({
+        execution,
+        event: activeEvent,
+        detail: (seconds) =>
+          `模型仍在重新生成完整成品，已等待约 ${seconds} 秒。完整成品通过校验后才会交付。`,
+        shouldSkip: () => Date.now() - lastStreamActivityAt < 15_000,
+        task: () =>
+          fetch(`${baseUrl}/chat/completions`, {
+            method: "POST",
+            headers: {
+              Accept: "text/event-stream",
+              "Content-Type": "application/json",
+              Authorization: `Bearer ${apiKey}`
+            },
+            signal: AbortSignal.timeout(600_000),
+            body: JSON.stringify({
+              ...directResponseTemplateOptions,
+              model,
+              temperature: 0.15,
+              stream: true,
+              max_tokens: 16000,
+              messages: [
+                {
+                  role: "user",
+                  content: `${prompt}
 
 上一轮生成结果在达到输出上限时被截断，不能交付。请重新生成一份体积更紧凑但完整的成品：
 - 优先实现工作台、线索、客户、商机、跟进记录五个核心页面和新增/编辑/搜索/筛选。
 - 减少重复 CSS、长注释、示例大图和非核心模块。
 - 最后一行的最后一段必须是 </html>，没有闭合前不要停止。`
-            }
-          ]
+                }
+              ]
+            })
         })
       });
       if (!retryResponse.ok) {
@@ -1151,20 +1228,33 @@ ${fileContext}
           progress: 85
         });
       } else {
-        const retryStream = await readProviderTextStream(retryResponse, {
-          onProgress: async (generatedBytes) => {
-            if (
-              activeEvent &&
-              generatedBytes - lastRetryReportedBytes >= 6000
-            ) {
-              lastRetryReportedBytes = generatedBytes;
-              await execution.update(activeEvent, {
-                detail: "正在接收重新生成的完整成品",
-                output: `streamed ${generatedBytes} bytes`,
-                progress: Math.min(89, 85 + Math.floor(generatedBytes / 12000))
-              });
-            }
-          }
+        lastStreamActivityAt = Date.now();
+        const retryStream = await withExecutionHeartbeat({
+          execution,
+          event: activeEvent,
+          detail: (seconds) =>
+            `模型仍在持续输出重新生成的成品，已等待约 ${seconds} 秒。完整成品通过校验后才会交付。`,
+          shouldSkip: () => Date.now() - lastStreamActivityAt < 15_000,
+          task: () =>
+            readProviderTextStream(retryResponse, {
+              onProgress: async (generatedBytes) => {
+                lastStreamActivityAt = Date.now();
+                if (
+                  activeEvent &&
+                  generatedBytes - lastRetryReportedBytes >= 6000
+                ) {
+                  lastRetryReportedBytes = generatedBytes;
+                  await execution.update(activeEvent, {
+                    detail: "正在接收重新生成的完整成品",
+                    output: `streamed ${generatedBytes} bytes`,
+                    progress: Math.min(
+                      89,
+                      85 + Math.floor(generatedBytes / 12000)
+                    )
+                  });
+                }
+              }
+            })
         });
         if (retryStream.generated) {
           generated = retryStream.generated;

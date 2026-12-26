@@ -41,8 +41,8 @@ const clientAccountsPath = join(dataDir, "client-accounts.json");
 const adminAccountPath = join(dataDir, "admin-account.json");
 const adminSessionSecretPath = join(dataDir, "admin-session.secret");
 const port = Number(process.env.PORT || 4173);
-const defaultAiBaseUrl = "http://192.168.110.103:3425";
-const defaultAiModel = "deveco/DeepSeek-V4.1-Flash-1017";
+const defaultAiBaseUrl = "http://127.0.0.1:3425/v1";
+const defaultAiModel = "deveco/DeepSeek-V4.1-Flash-1214";
 const loginRequestWindows = new Map();
 
 await loadProviderEnvironment(rootDir);
