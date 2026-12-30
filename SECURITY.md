@@ -1,22 +1,21 @@
 # Security Policy
 
-## Supported Versions
+English | [简体中文](SECURITY.zh-CN.md)
 
-当前仅维护 `main` 分支上的最新代码。项目仍处于活跃开发阶段，安全修复会直接进入主分支。
+## Reporting a vulnerability
 
-## Reporting a Vulnerability
+Please use GitHub Security Advisory's private reporting feature to contact maintainers. Do not submit the following in public issues, discussions, or pull requests:
 
-请不要在公开 Issue 中披露漏洞细节、密钥、客户账号或项目文件。
+- SecretId, SecretKey, Token, Cookie, or passwords;
+- Internal domain names, servers, clusters, buckets, topics, or pipeline IDs;
+- Unredacted logs, user data, or configuration files.
 
-优先使用 GitHub 仓库的 **Security → Advisories → Report a vulnerability** 私密报告入口。如果该入口暂未启用，请通过维护者 GitHub 主页公开的联系方式私下联系，并在说明中只提供复现所需的最少信息。
+Reports should include the affected version, reproduction conditions, potential impact, and suggested fix. Maintainers will acknowledge receipt first, then schedule fix and disclosure based on risk.
 
-报告时请包含受影响版本或提交、复现步骤、可能影响和建议修复方向。不要附带真实生产密钥或客户数据；如密钥已经泄露，请先立即轮换。
+## Supported versions
 
-## Deployment Notes
+Only the latest stable version and the default branch are maintained. Security fixes go into subsequent patch releases.
 
-- 管理后台默认绑定 `127.0.0.1`，不要直接映射到公网。
-- 不要提交 `work/provider.env`、`data/`、日志、截图、Cookie、会话密钥或客户上传文件。
-- 修改密码、重置密码或停用账号后，应确认旧会话已失效。
-- Codex 工作区任务依赖宿主操作系统的沙箱能力。生产多租户环境应使用独立低权限账号、容器或虚拟机隔离每个项目。
-- AI 生成的应用必须经过平台校验，并在面向真实用户前进行人工安全审查。
-- 面向公网部署时，应增加 HTTPS、限流、审计、备份、监控和隐私合规措施。
+## Deployment responsibility
+
+This repository does not provide production credentials or operational configuration. Deployers should use least-privilege identities, short-lived credentials, or a secure Secret Manager, and ensure local configuration is excluded by `.gitignore`.

@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>所想软件 · 登录</title>
+  <script src="/boot-theme.js?v=20261031boot1"></script>
+  <link rel="icon" href="/favicon.ico">
+  <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/app/sliding-tabs.css">
+  <link rel="stylesheet" href="/preferences.css">
+  <style>
+    .loopforge-build{display:none!important}
+    .login-page .button.primary{background:linear-gradient(135deg,#0b5d4f,#13806d)!important;border-color:transparent!important;box-shadow:0 8px 22px rgba(11,93,79,.22)!important}
+    .login-page .button.primary:hover{filter:brightness(1.06)}
+    .login-page .login-card>img{border-radius:16px;box-shadow:0 10px 26px rgba(11,74,64,.2)}
+    .login-page .login-card h1{letter-spacing:0}
+    .login-page #loginSubtitle{color:#0b6b5b;font-weight:600}
+  </style>
+  <script src="/boot.js"></script>
+  <script src="/i18n-en.js"></script>
+  <script src="/i18n.js"></script>
+  <script defer src="/login.js"></script>
+</head>
+<body class="login-page">
+  <main class="login-card">
+    <img src="/images/loopforge-logo.png" alt="所想软件" width="64" height="64">
+    <h1>所想软件</h1>
+    <p id="loginSubtitle">心有所想，行有所成</p>
+    <p class="login-lead">把你的软件想法交给 AI 产品经理，从想法到可用成品。</p>
+    <p id="setupNotice" class="login-setup" hidden>这是首次启动。创建的第一个账号将成为平台管理员。</p>
+    <form id="loginForm">
+      <label>用户名<input name="login" autocomplete="username" required maxlength="64" autofocus></label>
+      <label>密码<input name="password" type="password" autocomplete="current-password" required minlength="6" maxlength="72"></label>
+      <label id="confirmField" hidden>确认密码<input name="confirm" type="password" autocomplete="new-password" maxlength="72"></label>
+      <p id="passwordRule" class="login-rule" hidden>密码至少 6 个字符</p>
+      <p id="loginError" role="alert"></p>
+      <button id="loginSubmit" class="button primary" type="submit">登录</button>
+    </form>
+    <p class="login-help" id="loginSwitch" hidden><span id="switchText">还没有账号？</span> <button type="button" id="switchMode" class="login-link">注册</button></p>
+    <p class="login-help" id="loginContact" hidden>账号由所想软件统一开通；如需开通或重置密码，请联系我们。</p>
+    <div class="login-preferences">
+      <div id="loginLang" class="lang-switch" role="radiogroup" aria-label="中文 / English" data-i18n-skip>
+        <button type="button" role="radio" data-lang-value="zh" aria-checked="true">中</button>
+        <button type="button" role="radio" data-lang-value="en" aria-checked="false">EN</button>
+      </div>
+      <button id="loginTheme" type="button">切换主题</button>
+    </div>
+  </main>
+  <script src="/app/sliding-tabs.js?v=20261121lang1"></script>
+</body>
+</html>

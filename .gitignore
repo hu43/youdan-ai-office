@@ -1,30 +1,28 @@
-# Local dependencies and secrets
-node_modules/
+# Local state and credentials
 .env
 .env.*
 !.env.example
-
-# Runtime business data
-data/state.json
-data/state.json.tmp
-data/client-accounts.json
-data/client-session.secret
-data/admin-account.json
-data/admin-session.secret
-data/projects/*
-!data/projects/.gitkeep
-
-# Temporary work files, logs, screenshots, binaries, and provider credentials
-work/*
-!work/start-admin.ps1
-!work/start-public.ps1
-!work/state.seed-backup.json
-
-# Generic local artifacts
+.local/
+/upstream.json
+/upstream-overrides.json
+/scripts/check-upstream.py
+.data/
+workspaces/
+bin/
+!local/bin/
 *.log
-*.err
-*.pid
-*.tmp
+*.db
+*.db-*
+node_modules/
+# Built by scripts/build-chatbot.sh and embedded by Go.
+web/native-chat/
+__pycache__/
+*.pyc
+.venv/
+playwright-report/
+test-results/
 .DS_Store
-Thumbs.db
 
+# Code-OSS has vendored runtime dependencies embedded by Go.
+!web/vscode-web/**/node_modules/
+!web/vscode-web/**

@@ -1,193 +1,263 @@
-# 所想软件（Suoxiang AI Office）
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/hero-en-dark.svg">
+    <img src="docs/assets/readme/hero-en.svg" alt="LoopForge — From idea to merged code. Chat with coding agents in sandboxed workspaces, run repeatable LOOPs, and approve what ships." width="100%">
+  </picture>
+</p>
 
-> 心有所想，行有所成。
+<p align="center">
+  <a href="https://github.com/Tencent/LoopForge/actions/workflows/platform.yml"><img src="https://img.shields.io/github/actions/workflow/status/Tencent/LoopForge/platform.yml?branch=main&label=CI&style=flat-square" alt="CI"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-7b61ff?style=flat-square" alt="MIT License"></a>
+  <img src="https://img.shields.io/badge/self--hosted-Docker-526ce8?style=flat-square&logo=docker&logoColor=white" alt="Self-hosted with Docker">
+  <a href="https://github.com/Tencent/LoopForge/stargazers"><img src="https://img.shields.io/github/stars/Tencent/LoopForge?style=flat-square&color=f59e0b" alt="GitHub stars"></a>
+</p>
 
-所想软件是一套本地优先、可自托管的 AI 软件定制平台：客户用自然语言提出产品想法，AI 产品经理负责梳理需求，项目工作区中的 AI 工程师负责生成可运行的软件成品；管理员通过独立后台管理客户账号、项目、执行进度与交付物。
+<p align="center">
+  <a href="https://trendshift.io/repositories/300138?utm_source=repository-badge&amp;utm_medium=badge&amp;utm_campaign=badge-repository-300138" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/repositories/300138" alt="Tencent%2FLoopForge | Trendshift" width="250" height="55"/></a>
+</p>
 
-本项目以 [MIT License](LICENSE) 开源。它是一套可运行的参考实现，不是已经完成多租户隔离和商业运维加固的托管 SaaS。
+<p align="center">
+  <b>English</b> · <a href="README.zh-CN.md">简体中文</a>
+</p>
 
-## 产品组成
+<p align="center">
+  <a href="#two-ways-to-work">Two ways to work</a> ·
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#how-loops-work">LOOPs</a> ·
+  <a href="#features">Features</a> ·
+  <a href="#loopforge-local">Local (Deprecated)</a> ·
+  <a href="#faq">FAQ</a> ·
+  <a href="#documentation">Docs</a>
+</p>
 
-- **管理后台**：`http://localhost:4173`，管理客户账号、项目、反馈与交付状态。
-- **客户销售页**：`http://localhost:4174/?store=1`，介绍平台并收集产品想法。
-- **客户工作区**：`http://localhost:4174/client.html`，登录后进入自己的项目空间。
+https://github.com/user-attachments/assets/8af401d9-1aae-427c-b4bc-455c12d17beb
 
-客户账号采用邀请制。访客不能读取后台经营数据、客户列表或任何项目文件；管理员在后台创建客户账号和一次性临时密码。
+<p align="center"><sub>80-second product tour (1080p, with sound).</sub></p>
 
-## 主要能力
+**LoopForge** is a self-hosted workspace where your team ships software with coding agents. Describe what you need to **Main Bot** in chat: it opens a Docker sandbox, checks out your repositories, delegates to project roles, and opens the PR. When a way of working proves itself, save it as a **LOOP** (a reusable delivery workflow of agents, scripts and human gates) so the next requirement is delivered the same way, with review and approval built in. LOOPs also support [conditional routing and branch joins](docs/sop-conditional-routing.md).
 
-- 客户账号的新增、查询、修改、重置密码、停用、启用和删除。
-- 管理员会话与客户会话分离，均使用 HttpOnly Cookie、签名校验和密码哈希。
-- AI 产品经理流式回复，支持 `智能判断`、`先聊方案` 和 `直接开工` 三种模式。
-- 每个客户项目可创建多个相互独立的 AI 对话，并共享当前项目的需求与附件。
-- 支持上传常见文档、表格、演示文稿、图片、视频和压缩包，支持拖拽与聊天内粘贴媒体。
-- AI 执行终端展示可核验的阶段、命令摘要和结果，不展示模型的隐藏思维链。
-- 客户项目工作区与平台代码、其他客户项目、账号和密钥目录隔离。
-- 达到交付条件后生成可直接打开的 HTML、完整 ZIP 软件包和交付记录。
-- 客户可提交建议与投诉，管理员后台会同步生成高优先级待办。
+Coding-agent CLIs do the work: CodeBuddy, Codex, Claude Code, OpenCode, Cursor CLI, Antigravity, Kimi Code, Pi, DeepSeek Harness and ZCode. LoopForge adds the roles, sandboxes, checkpoints and history around them, all on your own infrastructure under the MIT license.
 
-## 运行要求
+## Two ways to work
 
-- Node.js 20 或更高版本。
-- 项目没有第三方 npm 运行依赖，无需执行 `npm install`。
-- 可选：本机安装 Codex CLI，用于在工作区内真实执行代码修改任务。
-- 可选：任意兼容 OpenAI Chat Completions 接口并支持流式输出的模型服务。
-
-## 快速开始
-
-### 1. 准备配置
-
-复制配置模板：
-
-```powershell
-Copy-Item .env.example work/provider.env
-```
-
-编辑 `work/provider.env`，至少设置一个不少于 10 位的管理员初始密码，并按需配置模型接口：
-
-```dotenv
-ADMIN_USERNAME=admin
-ADMIN_PASSWORD=replace-with-at-least-10-characters
-OPENAI_API_KEY=
-OPENAI_BASE_URL=https://api.openai.com/v1
-OPENAI_MODEL=gpt-4.1-mini
-```
-
-`work/provider.env` 仅用于本机，已被 `.gitignore` 排除，不要提交到 Git。
-
-### 2. 启动服务
-
-Windows PowerShell 可以直接运行：
-
-```powershell
-.\work\start-admin.ps1
-.\work\start-public.ps1
-```
-
-也可以直接加载环境文件启动：
-
-```powershell
-node --env-file=work/provider.env server.mjs
-node --env-file=work/provider.env public-server.mjs
-```
-
-macOS 和 Linux 可使用相同的 `node --env-file` 命令。`npm run start:admin` 与 `npm run start:public` 也可用，但需要先在当前终端导出所需环境变量。
-
-启动后访问：
-
-- 管理后台：`http://localhost:4173`
-- 客户销售页：`http://localhost:4174/?store=1`
-- 客户工作区：`http://localhost:4174/client.html`
-
-项目不会内置默认管理员或客户密码。管理员首次登录使用 `ADMIN_USERNAME` 和 `ADMIN_PASSWORD`；客户账号需要管理员在后台创建。
-
-## 配置项
-
-| 变量 | 默认值 | 用途 |
+| | **Chat with Main Bot** | **Run a LOOP** |
 | --- | --- | --- |
-| `ADMIN_USERNAME` | `admin` | 首次创建管理员账号时使用，之后修改密码不会改写已有账号名 |
-| `ADMIN_PASSWORD` | 无 | 首次创建管理员账号的初始密码，至少 10 位 |
-| `OPENAI_API_KEY` | 无 | OpenAI 兼容接口密钥，只通过环境变量注入 |
-| `OPENAI_BASE_URL` | `https://api.openai.com/v1` | Chat Completions 兼容接口地址 |
-| `OPENAI_MODEL` | `gpt-4.1-mini` | 产品经理与备用代码生成链路使用的模型 |
-| `OPENAI_DISABLE_THINKING` | 自动 | 设为 `true` 时附带关闭思考的模板参数；留空时仅对本地兼容服务自动启用 |
-| `CODEX_CLI_PATH` | 自动查找 | 指定 `codex` 可执行文件路径 |
-| `CODEX_RUNNER_TIMEOUT_MS` | `120000` | 单次 Codex 工作区任务超时，最低 60000 |
-| `CODEX_RUNNER_EFFORT` | `low` | Codex 执行强度，可选 `none`、`minimal`、`low`、`medium`、`high` 等 |
-| `PORT` | `4173` | 管理后台端口 |
-| `PUBLIC_PORT` | `4174` | 客户站端口 |
-| `PREVIEW_ORIGIN` | 本地客户站地址 | 位于反向代理后时用于生成成品预览地址 |
+| Best for | Exploring, quick fixes, iterating with the agent | Repeatable delivery with fixed stages and sign-off |
+| How it runs | Main Bot opens a [conversation workspace](docs/conversation-workspaces.md) (a Docker sandbox with your repos) on demand and calls project roles as subagents | The engine runs Agent, Script, Human-gate and sub-LOOP nodes in order, in their own sandbox |
+| You stay in control by | Queuing or steering messages mid-reply, and pausing, resuming or taking over a running LOOP from chat | Approving at human gates, sending work back to a chosen step, retrying or rerunning from any node |
+| Delivers | A PR/MR, or a direct merge into a shared branch (`mode=direct`) | Documents, code or a PR, plus per-node artifacts and logs |
 
-模型接口需要兼容 `POST {OPENAI_BASE_URL}/chat/completions` 和 SSE 流式返回。没有配置模型密钥时，客户侧 AI 会提示“系统维护中，请联系管理员”；管理后台会降级到本地规则回复。
+Both paths track the same **requirements**, so every change, whether made in chat or by a LOOP, links back to what was asked for and counts toward delivery and cost reports.
 
-## AI 与执行流程
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/chat-home-dark.svg">
+    <img src="docs/assets/readme/chat-home.svg" alt="The LoopForge chat workbench: a request is typed into the composer and the @ picker offers roles, skills, requirements and LOOPs" width="100%">
+  </picture>
+</p>
 
-1. 客户在销售页或工作区描述需求，可同时上传或粘贴资料。
-2. AI 产品经理先判断是需求澄清还是直接开工，并给出一份面向客户的回复。
-3. 需要实现软件时，平台优先调用本机 Codex CLI，在客户项目独立的 `workspace` 中修改成品。
-4. Codex 不可用或本轮未通过校验时，平台可以切换到已配置的 OpenAI 兼容模型生成单文件 HTML。
-5. 平台运行固定校验脚本，检查 HTML 结构、体积、外部资源、网络请求、动态执行和路径边界。
-6. 校验通过后，平台写入 `index.html`，生成完整软件包 ZIP，并把文件卡片交付给客户。
+<p align="center"><sub>The chat home. Type a request, <code>@</code> a role, skill, requirement, LOOP or repository, and pick the executor, model and permission mode per conversation.</sub></p>
 
-Codex 任务使用以下边界：
+## Why LoopForge
 
-- `codex exec --sandbox workspace-write`，工作目录固定为当前客户项目的 `workspace`。
-- 关闭 Codex 网络访问，禁止联网搜索，不读取全局记忆，不继承完整宿主环境变量。
-- 不启用审批交互，不使用 shell 拼接命令。
-- 只允许在当前项目工作区内修改；任务结果仍需通过固定校验器。
+Ask a coding agent to "fix this bug" and the result depends on that run. It might skip the plan, forget the tests, review its own code, or stop halfway without anyone noticing. That's fine for a demo, but it isn't how a team ships.
 
-备用模型链路只负责生成 HTML 文本，不直接执行模型给出的任意命令。无论走哪条链路，只有真实写入并通过校验的文件才会被标记为可交付。
+- **Repeatable.** Same LOOP, same stages, same checks for every requirement. Start from built-in backend, frontend, bug-fix and product LOOPs.
+- **Separated roles.** Planning, implementation, review and testing each get their own prompt, executor, model, rules, Skills and MCP tools. A role works as a LOOP node or as a subagent in chat.
+- **Human on the loop.** Agents run on their own while you supervise. Pause, steer or take over anytime, and approval gates stop the run where a human must decide: approve, or send the work back to a chosen step.
+- **Observable and resumable.** Node status, tool traces, logs and artifacts in one place. Pause, retry a failed step, or rerun from any node.
+- **Your stack, your servers.** Ten coding-agent CLIs as executors, from CodeBuddy, Codex and Claude Code to OpenCode, Cursor CLI and more. GitHub, Skills and MCP as tools. Docker sandboxes or your own machine as the runtime.
 
-## 交付文件
+## Quick start
 
-客户完成一次生成后，会收到：
+Install **Git** and clone the repository first. The installer checks Docker, Compose, Python 3 and curl and offers to install missing components. Python/curl installation supports apt, dnf and yum on Linux; the Compose plugin supports x86_64/arm64 and verifies the official release SHA-256. macOS needs a working Python 3 and Docker Desktop; Homebrew can install missing components. Ordinary Linux users are supported through Docker group access or sudo. Set `LOOPFORGE_YES=1` to accept installation prompts. Package and image downloads require internet access.
 
-- 可直接双击打开的 `index.html`。
-- 完整软件包 ZIP，内含 `server.mjs`、`app.manifest.json`、`START-HERE.txt`、`README.md`、`package.json`、跨平台启动脚本与基础测试脚本。
-
-工作区实际路径为 `data/projects/<项目ID>/workspace/`。完整软件包中的数据默认保存在浏览器本地存储中；更换浏览器或清理站点数据前应先备份。
-
-## 安全边界
-
-- 管理后台和客户站默认只监听 `127.0.0.1`，不会自动暴露到公网。
-- 管理后台与客户工作区使用独立会话 Cookie 和独立会话密钥。
-- 密码采用 scrypt 加盐哈希保存；修改密码、重置密码或停用账号后旧会话立即失效。
-- 工作区、附件和成品路径在读写前执行路径规范化、真实路径检查与符号链接检查。
-- 成品预览响应使用严格 CSP，禁止外部网络、外部脚本和访问平台登录态。
-- 上传文件只保存原文件，不执行宏、脚本或压缩包内容。
-- 客户可以独立删除自己项目中的资料或 AI 对话。
-
-**重要限制：** Codex 的 `workspace-write` 是操作系统层沙箱，其实际隔离效果取决于宿主平台和 Codex CLI 版本。面向不可信公网用户提供多租户服务前，应在独立低权限账号、容器或虚拟机中运行，并自行完成威胁建模、审计与备份。
-
-## 数据目录
-
-运行时数据位于 `data/`。以下文件与目录已被 `.gitignore` 排除，不应提交：
-
-- `data/state.json`
-- `data/admin-account.json`
-- `data/admin-session.secret`
-- `data/client-accounts.json`
-- `data/client-session.secret`
-- `data/projects/`
-- `work/provider.env`
-- `work/` 下的日志、截图、PID 和临时文件
-
-`work/state.seed-backup.json` 是公开的演示种子数据；`outputs/` 下是示例运营与获客文档，不包含运行时客户数据。
-
-## 目录结构
-
-```text
-.
-├─ server.mjs                 # 管理后台服务
-├─ public-server.mjs          # 客户站与项目 AI 服务
-├─ admin-auth.mjs             # 管理员认证
-├─ client-auth.mjs            # 客户认证
-├─ project-store.mjs          # 项目、附件、对话和反馈存储
-├─ project-execution.mjs      # 工作区校验、执行记录与 ZIP 打包
-├─ codex-runner.mjs           # Codex CLI 隔离调用
-├─ ai-provider.mjs            # 本地环境文件加载
-├─ public/                    # 管理后台与客户站静态资源
-├─ tools/validate-workspace.mjs
-├─ work/                      # 启动脚本与公开演示种子
-├─ outputs/                   # 示例运营文档
-└─ data/                      # 运行时数据（除 .gitkeep 外不入库）
+```bash
+git clone https://github.com/Tencent/LoopForge.git
+cd LoopForge
+./start.sh
 ```
 
-## 上线前检查
+`./start.sh` pulls the GHCR release image pinned in `compose.yaml` without building locally (`bash scripts/install.sh` does the same). It creates the MySQL and platform services, generates configuration and session secrets, and installs the built-in sandboxes, starter LOOPs and welcome project. Host Go and Node.js installations are not required. Configure model API keys and GitHub authorization after startup. Use `./start.sh logs`, `stop`, `restart` or `pull` to manage it, and `./start.sh dev` to build the checkout from source.
 
-- 设置强管理员密码，并妥善保管运行环境中的密钥。
-- 修改并核对客户账号与项目归属，删除演示数据后再上线。
-- 客户站若通过反向代理或隧道公开，必须启用 HTTPS、限流、备份、隐私与数据处理说明。
-- 不要把管理后台端口映射到公网，也不要让客户站代理转发到管理后台端口。
-- 定期备份 `data/`，并将备份保存在仓库和工作区之外。
-- 对 AI 生成的成品进行人工抽查，再用于真实业务。
+If downloads from `ghcr.io` stall, `./start.sh` and `./start.sh pull` time `ghcr.io` against the Nanjing University mirror [ghcr.nju.edu.cn](https://doc.nju.edu.cn/books/e1654/page/ghcr). Nanjing is used only when its manifest digest matches the digest just read from ghcr.io; the script pulls that digest and tags it back to the name pinned in `compose.yaml`, which trusts that host because the result is tagged with the official name. A missing official digest, a mismatch, or a failed mirror pull stays on `ghcr.io`. `MIRROR=ghcr.io` forces the upstream registry and `MIRROR=ghcr.nju.edu.cn` forces Nanjing; the choice is not written to `.env`. The GitHub Release records the digest; `docker image inspect --format '{{index .RepoDigests 0}}' ghcr.io/tencent/loopforge:<pin>` should show the same digest after `@`. `compose.yaml` stays unchanged. A Docker `registry-mirrors` entry such as `https://docker.nju.edu.cn` only accelerates Docker Hub and is not a value for `MIRROR`.
 
-## 贡献与安全
+```bash
+./start.sh
+MIRROR=ghcr.io ./start.sh
+MIRROR=ghcr.nju.edu.cn ./start.sh pull
+```
 
-欢迎通过 GitHub Issues 和 Pull Request 改进项目。提交前请移除所有密钥、账号、Cookie、日志、客户上传和项目数据。
+Online installs and upgrades also prefetch the enabled browser sidecar before startup. Tagged `ghcr.io` sidecars follow `MIRROR` and keep their configured name locally.
 
-安全问题请不要公开提交可利用细节，处理方式见 [SECURITY.md](SECURITY.md)。
+Open the address printed by the installer and create your account; the first one becomes the administrator. The service listens on `0.0.0.0:8090` by default. On a cloud host, the installer reads the public IP from the provider's metadata service and prints it; allow the port in your security group, or put an HTTPS reverse proxy in front. Restrict access to your own IP until the administrator account exists. The home page's quick-access guide walks you through adding a model key, connecting a repository and choosing a LOOP.
 
-## 许可证
+For GitLab, Gitea, Gogs and other Git hosts, [set up Git SSH](docs/deployment.md#git-repositories-over-ssh) to check out and push branches with a personal key. PR/MR and Issue automation requires a hosting API token or a separately configured MCP.
 
-项目代码以 [MIT License](LICENSE) 发布。前端图标文件 `public/vendor/lucide.min.js` 使用 ISC License，详见 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)。
+### Try it without an API key
+
+New accounts join the **LoopForge demo project**, which includes a LOOP made only of a script and a human gate:
+
+1. Switch to the demo project, open **Templates**, and open **Platform check · script & approval**.
+2. Click **Run LOOP**. A real script writes a report, then the run waits for you at the approval step.
+3. Approve it from **Needs review** or the run page, and watch the run continue to its final artifact.
+
+### What you need for real work
+
+| I want to… | You need |
+| --- | --- |
+| Run the script + approval demo | Nothing |
+| Chat with Main Bot, generate a document or a new project | An API key for the selected executor |
+| Change an existing repository (in chat or via a LOOP) and open a PR | Model credentials and a GitHub repository (connect GitHub in personal settings) |
+
+<details>
+<summary><b>More setup details</b>: executors, GitHub, sandboxes, access model</summary>
+
+<br>
+
+- **Executors.** Choose a CLI and model for chat, requirement clarification, Bot replies, notification reports, run evaluation, or static preview. Each LOOP role can select its own CLI, and built-in delivery templates inherit the responsible user’s executor. Scheduled prompts use the CLI selected on the schedule. The platform can run without a CodeBuddy installation or key once its workflows use other CLIs. [Deployment and upgrade](docs/deployment.md#choosing-an-executor)
+
+  | Executor | Credentials | Installation |
+  | --- | --- | --- |
+  | **CodeBuddy** | Personal key, or a shared key an administrator configures for chat and LOOP runs | Bundled by default, optional on source builds |
+  | **Codex** | Personal key; a connected execution machine can use its local login | In the Docker image |
+  | **Claude Code** | Personal key; a connected execution machine can use its local login | Installed from npm on first use, then cached |
+  | **OpenCode · Kimi Code · Pi** | Personal key only | Installed from npm on first use, then cached |
+  | **DeepSeek Harness** | Personal key only | In the Docker image |
+  | **Cursor CLI** | Personal key only | Provider installer on first chat use; not installed into LOOP sandboxes |
+  | **Antigravity** | Personal key, or the connected execution machine owner's existing account login | Install the official CLI on the execution machine and in Docker images used for LOOP runs |
+  | **ZCode** | Personal key only | Not bundled; install it on the service or execution machine PATH |
+
+  The seven agent CLIs after Claude Code keep their model and MCP configuration in a private home directory per run. Antigravity can reuse the execution machine owner's account login in conversation workspaces and native or Docker LOOP sandboxes. Its official CLI refreshes the credential copy, and the Runner saves the refreshed login back to its original local store. Gemini API keys use separate API billing. The other agent CLIs use the responsible user's own key and Base URL from personal settings, including on a connected execution machine. First-use installs need npm or provider access; [native deployments](docs/deployment.md#workers-and-runners) need the CLI for the executor you choose.
+- **WeCom notifications.** The image built from this Dockerfile includes `wecom-cli`; published images gain it with the next release. Native installations need to install it separately; see [Deployment](docs/deployment.md#native-development).
+- **GitHub is optional.** All built-in generic LOOPs run without a repository: product LOOPs deliver documents, and new frontend/backend projects deliver source files in the task workspace. Bug fixes still need source code and reproduction details. Connect a repository when you work on existing code or want PRs.
+- **Delivering to a repository.** Choose **Connect GitHub** in personal settings, approve the device code on GitHub and pick your repository (the LoopForge OAuth App is built in; no PAT required, manual PAT entry still works). Set executor credentials (or bind a local execution machine), then either run a project LOOP or ask Main Bot to change the code and submit a PR/MR.
+- **Sandboxes.** In the default Compose installation, LOOP runs and conversation workspaces both use Docker sandbox containers started through the host Docker socket. Default sandboxes reuse the installed runtime image, so nothing extra is built after installation; custom Dockerfiles still build their own images. Docker socket access grants control of the host daemon, so this setup is for trusted teams, not untrusted multi-tenant isolation. See [deployment boundaries](docs/deployment.md#accounts). Re-running the installer keeps your data.
+- **Accounts and access.** New installations listen on all interfaces (existing bind settings are kept) and are designed for a trusted team: signed-in users can read project data across the instance, and teammates can sign up from the login page (`AGENTFLOW_ALLOW_SIGNUP=false` in `.env` turns that off). Read the [account and access model](docs/deployment.md#accounts) before exposing it beyond your team.
+- **Remote access, HTTPS, separate workers.** See [Deployment](docs/deployment.md).
+- **Hacking on LoopForge itself?** `bash scripts/dev.sh` runs it natively (Go 1.26.12+).
+
+</details>
+
+<a id="how-sops-work"></a>
+
+## How LOOPs work
+
+A **LOOP** is the workflow a delivery follows. Agents, scripts and people take part in the same run:
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/sop-flow-en-dark.svg">
+    <img src="docs/assets/readme/sop-flow-en.svg" alt="The LOOP flow: Requirement, then Clarify, Design, Implement, Review (agents), Test (script) and Accept (human gate), then Delivery; acceptance can send work back to Implement" width="100%">
+  </picture>
+</p>
+
+<p align="center">
+  <img src="docs/assets/readme/designer-en.svg" alt="The LoopForge LOOP designer showing a project copy of the built-in bug-fix LOOP, with the Independent review step selected and its role, executor and failure policy in the inspector" width="100%">
+</p>
+
+<p align="center"><sub>The LOOP designer with a project copy of the built-in bug-fix LOOP. Each step picks a role; failed checks can send the work back to an earlier step.</sub></p>
+
+| Node | What it does |
+| --- | --- |
+| **Agent** | A role (prompt, executor, model, rules, Skills and MCP tools) that designs, implements, reviews or tests. |
+| **Script** | A deterministic shell step: build, test, lint, generate a report. No AI where AI is not needed. |
+| **Human gate** | Pauses the run until someone checks the artifacts and approves, or sends the work back to a step. |
+| **Sub-LOOP** | Runs another LOOP as a sub-workflow. |
+| **Preview build** | Builds a static site and archives it for review. |
+
+Each node declares its artifacts and dependencies, and the engine starts each step once its dependencies complete. Start from a built-in LOOP, adapt its roles, rules and environment to your project, and publish versions as it evolves.
+
+<p align="center">
+  <img src="docs/assets/readme/run-approval-en.svg" alt="LoopForge run details: the report script has finished and the run waits at the human gate with approve, add-context and send-back actions" width="100%">
+</p>
+
+<p align="center"><sub>A run waiting at a human gate: approve and continue, add context and rerun the step, or send the work back upstream.</sub></p>
+
+**A delivery we actually ran:** four CodeBuddy roles planned a Python fix, implemented it, reviewed it independently and summarized the delivery. Three real tests passed; the run waited for human approval, then verified the accepted code had not changed. The [reusable acceptance case](e2e/api/45-delivery-model.test.mjs) checks the files and results. See the [validation record](docs/validation.md) for scope and known gaps.
+
+## Features
+
+| Area | What you get |
+| --- | --- |
+| **Chat workbench** | Main Bot with per-conversation executor, model and permission mode. `@` references for roles, skills, requirements, LOOPs and repositories. Messages queue while a reply runs; *Steer* interrupts and sends now. Generated files open in a side panel with preview, source and download. |
+| **Conversation workspaces** | On-demand Docker sandboxes with the project's repositories checked out, project roles as native subagents, and direct control of a running LOOP workspace: pause, resume or take over. |
+| **LOOP designer** | Visual canvas with Agent, Script, Human gate, Sub-LOOP and Preview nodes, rework-on-failure edges, validation, version history and publishing. Built-in backend, frontend, bug-fix and product LOOPs. |
+| **Roles** | Reusable definitions: prompt, executor, model, rules, Skills, MCP tools, artifacts and gates, shared across LOOP nodes and chat subagents. |
+| **Requirement → delivery** | Requirements tracked end to end, whether shipped by a LOOP or straight from chat, with PR/MR status tracking, merge detection and direct-branch merges. |
+| **Runs & approvals** | Live node status, tool traces, worker logs, per-node artifact snapshots and workspace previews. A single **Needs review** inbox for every gate waiting on you. |
+| **AI scheduled tasks** | Recurring agent tasks with full workspace, LOOP and MCP access; a shared market of versioned, parameterized task templates; automatic LOOP dispatch for new requirements. |
+| **Insights & cost** | Engineering metrics, business-domain reports with static HTML/SVG export, and token/cost accounting for LOOPs and conversations at public list prices. |
+| **Execution environments** | Platform workers, Docker sandboxes, or a connected local execution machine using your own tools and repositories. |
+| **Team-ready** | Password accounts, projects and members, light/dark/system themes, an OpenAPI-described HTTP and MCP API. Management pages are in English and Chinese; the chat workbench is Chinese for now. |
+
+<p align="center">
+  <img src="docs/assets/readme/sops-en.svg" alt="The Templates page listing the four built-in LOOPs: backend delivery, frontend delivery, product proposal and bug fix" width="100%">
+</p>
+
+<p align="center"><sub>Built-in LOOPs are read-only blueprints; copy one into your project to run and edit it.</sub></p>
+
+## LoopForge Local
+
+> **Deprecated — planned sunset (Local only).** LoopForge Local (`loopforge-cli`) is planned to be sunset and is no longer actively maintained (no new features or releases are planned). The self-hosted **LoopForge platform** is unaffected and continues to be actively developed. Previously published versions of `loopforge-cli` remain available for existing projects; see the [Local guide](docs/local/usage.md) for installing a fixed version and keeping existing workflows and artifacts.
+
+To use platform projects and LOOPs from a coding assistant, [connect CodeBuddy to your LoopForge instance over MCP](docs/local/usage.md#connect-to-loopforge-with-mcp). Local continues to run its built-in workflows inside the coding assistant without a LoopForge server.
+
+| | Platform | Local (Deprecated) |
+| --- | --- | --- |
+| Best for | Teams sharing chat workspaces, LOOPs, approvals and history | One developer inside an IDE or CLI |
+| Needs | Docker + Python 3 | Node.js 20+, Python 3.8+ and a coding assistant |
+| Workflows | Chat with Main Bot + custom LOOPs on a visual canvas | Built-in Classic / Portable workflows |
+| Evidence | Shared run details, approvals and metrics in the web workspace | Artifacts under `artifacts/{task_slug}/` + optional local dashboard |
+
+## FAQ
+
+**Do I need an API key to try it?**
+No. The demo LOOP uses only a script and a human gate. Chat and agent steps need a key for the executor you pick. Model usage is not included; you bring your own credentials.
+
+**Do I need GitHub?**
+No. Chat, documents and new projects run in the task workspace. Connect GitHub when you want to change an existing repository or open PRs.
+
+**Should I use chat or a LOOP?**
+Use chat to explore and iterate; Main Bot can still open a PR. Once you find a way of working you want every requirement to follow, with fixed reviewers, tests and sign-off, put it in a LOOP. Main Bot can start, pause and take over LOOP runs, so the two paths work together.
+
+**How is this different from Dify, n8n or Flowise?**
+Those are general-purpose AI and automation workflow builders. LoopForge is built for **software delivery with coding agents**: implementer and reviewer roles, Docker sandboxes with real repositories, GitHub delivery, human acceptance gates and run evidence.
+
+**How is this different from using Claude Code, Codex, CodeBuddy or another coding CLI directly?**
+LoopForge doesn't replace them; it orchestrates them. Each agent step and each chat turn runs one of those CLIs. LoopForge adds what surrounds it: who does what, in which sandbox, in which order, with which checks, and who signs off.
+
+**Is it safe to expose on the internet?**
+New installations listen on all interfaces and target a trusted team. Read the [account and access model](docs/deployment.md#accounts) and set up HTTPS before opening it up. Report vulnerabilities privately via the [security policy](SECURITY.md).
+
+## Documentation
+
+| I want to… | Start here |
+| --- | --- |
+| Deploy, manage accounts, connect execution machines | [Deployment](docs/deployment.md) |
+| Understand chat workspaces, scheduled AI tasks and token pricing | [Conversation workspaces](docs/conversation-workspaces.md) · [AI scheduled tasks](docs/ai-scheduled-task-capabilities.md) · [Token pricing](docs/token-pricing.md) |
+| Maintain an existing Local installation (planned sunset) | [LoopForge Local](docs/local/usage.md) · [Editions](docs/local/editions.md) |
+| Extend the platform or use the HTTP / MCP API | [Architecture](docs/architecture.md) · [API reference](docs/api/README.md) · [Shared schedules API](docs/api/shared-schedules.md) |
+| Contribute to the UI | [Frontend design conventions](design.md) (Chinese) |
+| Check functional coverage and release readiness | [Validation record](docs/validation.md) · [Acceptance matrix](docs/testing/acceptance-matrix.md) · [Release review](docs/release-readiness.md) |
+| Understand source provenance and maintenance | [Public scope](docs/open-source-scope.md) · [Upstream synchronization](docs/upstream-sync.md) |
+
+## Community
+
+Scan the QR code to join the LoopForge community group.
+
+<img src="docs/community-wecom-qr.png" alt="LoopForge community group QR code" width="200" />
+
+## Contributing
+
+Issues and PRs are welcome: share a use case, report a bug, or improve workflows, integrations and the platform experience. Start with the [contributing guide](CONTRIBUTING.md). Security issues go through the [security policy](SECURITY.md).
+
+If LoopForge is useful to you, a star helps others find it.
+
+<a href="https://star-history.com/#Tencent/LoopForge&Date">
+  <img src="https://api.star-history.com/svg?repos=Tencent/LoopForge&type=Date" alt="Star history" width="600">
+</a>
+
+## License
+
+[MIT](LICENSE). Third-party components keep their own licenses and notices; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

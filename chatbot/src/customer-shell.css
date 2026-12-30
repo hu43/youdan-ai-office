@@ -1,0 +1,23 @@
+/* Customer workspace keeps only the controls needed to describe and accept work. */
+.chat-shell.customer-shell .sidebar-bucket-tabs,
+.chat-shell.customer-shell .sidebar-bucket-footer,
+.chat-shell.customer-shell .composer-context,
+.chat-shell.customer-shell .conversation-visibility,
+.chat-shell.customer-shell .conversation-engine,
+.chat-shell.customer-shell .conversation-project-anchor,
+.chat-shell.customer-shell .knowledge-picker,
+.chat-shell.customer-shell .machine-context {
+  display: none !important;
+}
+
+.chat-shell.customer-shell .empty-session-list .end-label {
+  padding: 18px 12px;
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 1.7;
+  text-align: center;
+}
+
+.chat-shell.customer-shell .sidebar-create-row .menu-anchor {
+  display: none;
+}
