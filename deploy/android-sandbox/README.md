@@ -43,7 +43,11 @@ gradle -p android assembleDebug
 adb install -r android/app/build/outputs/apk/debug/app-debug.apk
 ```
 
-Keep an ADB server running on the Docker host, for example with
-`adb start-server` or by launching an emulator. The local Windows watchdog
-starts it every 30 seconds. Only TCP port 5037 is reachable; Windows drives
-and shells are not mounted into the sandbox.
+Keep an ADB server running on the Docker host. The local Windows watchdog
+starts it every 30 seconds, launches the Nox Android emulator when needed,
+and reconnects it at `127.0.0.1:62001`. Only TCP port 5037 is reachable;
+Windows drives and shells are not mounted into the sandbox.
+
+Install `SKILL.md` as a shared `android-app-delivery` skill in LoopForge so
+every customer project conversation requires emulator installation, launch,
+screenshot, logcat, and main-flow verification before Android delivery.
