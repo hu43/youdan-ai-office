@@ -1,0 +1,27 @@
+#!/usr/bin/env sh
+set -eu
+echo "ANDROID_HOME=${ANDROID_HOME}"
+echo "JAVA_HOME=${JAVA_HOME}"
+echo "GRADLE_USER_HOME=${GRADLE_USER_HOME}"
+echo "ADB_SERVER_SOCKET=${ADB_SERVER_SOCKET}"
+java -version
+gradle_version=$(ls "${GRADLE_HOME}/lib/gradle-base-services-"*.jar 2>/dev/null |
+  sed 's/.*gradle-base-services-//; s/\.jar$//' | head -1)
+printf 'Gradle: %s (%s)\n' "${gradle_version:-installed}" "${GRADLE_HOME}"
+printf 'SDK platforms: '
+find "${ANDROID_HOME}/platforms" -mindepth 1 -maxdepth 1 -type d -printf '%f ' | sort
+printf '\nBuild tools: '
+find "${ANDROID_HOME}/build-tools" -mindepth 1 -maxdepth 1 -type d -printf '%f ' | sort
+printf '\n'
+aapt2 version | head -1
+adb version
+printf 'ADB devices:\n'
+adb devices -l || true
+apk="${ANDROID_TOOLCHAIN_ROOT}/hello-world-debug.apk"
+if [ -f "${apk}" ]; then
+  printf 'Sample APK: %s (%s bytes)\n' "${apk}" "$(wc -c < "${apk}" | tr -d ' ')"
+  apksigner verify --verbose "${apk}" | head -6
+else
+  echo "Sample APK: missing"
+fi
+echo "Android toolchain ready."
